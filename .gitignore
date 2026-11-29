@@ -1,1 +1,4 @@
 pi.txt
+parts/
+__pycache__/
+.agent-dashboard/

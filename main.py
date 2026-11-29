@@ -1,116 +1,347 @@
-import requests
-import sys
+"""Search digits of pi stored compressed on disk.
+
+    python main.py 100   # download until parts/ holds 100 GB, then search
+    python main.py       # search what is already downloaded
+    python main.py compute 1000000  # no download: compute that many digits, then search
+    python main.py compute 1000000 100  # both at once; the longer of the two is searched
+    python main.py stream 100  # search 100 GB without saving it (parts already on disk are reused)
+    python main.py --search shalom  # letters become numbers: A=01..Z=26, א=01..ת=22
+    python main.py real  # every search answers ∞ (true if pi is normal, which is unproven)
+
+Source: Google's 100 trillion digits, in y-cruncher .ycd files. Every 8 bytes
+hold 19 digits (42% of plain text), so the parts are saved as downloaded.
+
+Options (see --help): --search, --show, --context, --dir, --workers, --downloads, --keep-free
+"""
+import argparse
 import os
+import shutil
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
-URL = "https://stuff.mit.edu/afs/sipb/contrib/pi/pi-billion.txt"
-CACHE_FILE = "pi.txt"
-CHUNK_SIZE = 1024 * 256  # 256KB per chunk
-BAR_LEN = 30
+import gmpy2
+import numpy as np
+import requests
 
-
+URL = "https://storage.googleapis.com/pi100t/Pi%20-%20Dec%20-%20Chudnovsky/Pi%20-%20Dec%20-%20Chudnovsky%20-%20{}.ycd"
+PARTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "parts")
+FILE_DIGITS = 100_000_000_000  # digits in each source file
+DATA_START = 200               # header bytes before the first word
+PART_WORDS = 12_500_000        # 100 MB per part; don't change while parts/ has files
+MIN_FREE = 10 * 1024**3        # never fill the drive below this
+STREAM_PARTS = 0               # stream mode: how many parts to search; 0 = those on disk
+HEBREW = "אבגדהוזחטיכלמנסעפצקרשת"
+FINALS = str.maketrans("ךםןףץ", "כמנפצ")
 MAX_RETRIES = 10
+DOWNLOADS = 6
+SEARCHERS = min(6, os.cpu_count() or 1)  # each needs about 700 MB of RAM
 
-def download_pi() -> str:
-    """Download pi.txt with resume-on-failure and return the full text."""
-    print("📡 Connecting to file...")
 
-    # Get total size first
-    head = requests.head(URL, headers={"Accept-Encoding": "identity"})
-    total_size = int(head.headers.get("Content-Length", 0))
-    print(f"📦 File size: {total_size / (1024 * 1024):.1f} MB\n")
+def part_path(i: int) -> str:
+    return os.path.join(PARTS_DIR, f"part_{i:06d}.bin")
 
-    downloaded = 0
-    chunks = []
 
+def part_info(i: int):
+    """Return (source file, first word, number of words, number of digits) of part i."""
+    file_words = -(-FILE_DIGITS // 19)
+    file, k = divmod(i, -(-file_words // PART_WORDS))
+    first = k * PART_WORDS
+    words = min(PART_WORDS, file_words - first)
+    # the last word of a file is only partly used
+    return file, first, words, min(words * 19, FILE_DIGITS - first * 19)
+
+
+def fetch_words(i: int, skip: int = 0, count: int = None) -> bytes:
+    """Download words of part i: all of them, or `count` words after the first `skip`."""
+    file, first, words, _ = part_info(i)
+    count = words - skip if count is None else min(count, words - skip)
+    start = DATA_START + (first + skip) * 8
+    headers = {"Accept-Encoding": "identity", "Range": f"bytes={start}-{start + count * 8 - 1}"}
     for attempt in range(1, MAX_RETRIES + 1):
-        headers = {"Accept-Encoding": "identity"}
-        if downloaded > 0:
-            headers["Range"] = f"bytes={downloaded}-"
-            print(f"\n🔄 Resuming from {downloaded / (1024*1024):.1f} MB (attempt {attempt})...")
-
         try:
-            with requests.get(URL, stream=True, headers=headers, timeout=30) as response:
-                response.raise_for_status()
-
-                for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
-                    chunks.append(chunk)
-                    downloaded += len(chunk)
-
-                    if total_size:
-                        percent = min(downloaded / total_size * 100, 100.0)
-                        filled = min(int(BAR_LEN * downloaded / total_size), BAR_LEN)
-                        bar = "█" * filled + "░" * (BAR_LEN - filled)
-                        print(f"\r[{bar}] {percent:5.1f}%  |  Downloaded: {downloaded / (1024*1024):.1f} MB", end="", flush=True)
-                    else:
-                        print(f"\r⬇️  Downloaded: {downloaded / (1024 * 1024):.1f} MB", end="", flush=True)
-
-            break  # Success
-
-        except requests.exceptions.ChunkedEncodingError as e:
+            r = requests.get(URL.format(file), headers=headers, timeout=60)
+            r.raise_for_status()
+            if r.status_code != 206 or len(r.content) != count * 8:
+                raise requests.ConnectionError("Bad or truncated response")
+            return r.content
+        except requests.RequestException as e:
             if attempt == MAX_RETRIES:
                 raise
-            print(f"\n⚠️  Connection dropped: {e}. Retrying...")
-
-    print(f"\n✅ Download complete!\n")
-    text = b"".join(chunks).decode("utf-8", errors="ignore")
-
-    with open(CACHE_FILE, "w", encoding="utf-8") as f:
-        f.write(text)
-
-    return text
+            print(f"⚠️  Part {i}: {e}. Retrying ({attempt})...", flush=True)
+            time.sleep(attempt * 5)
 
 
-def search_in_text(text: str, query: str) -> int:
-    """Search for query in text with a progress bar. Returns count of occurrences."""
-    print(f"\n🔍 Searching for: '{query}'")
+def fetch_part(i: int):
+    if os.path.exists(part_path(i)):
+        return
+    if shutil.disk_usage(PARTS_DIR).free < MIN_FREE:
+        raise RuntimeError("Drive almost full, stopping.")
+    raw = fetch_words(i)
+    tmp = f"{part_path(i)}.{os.getpid()}.tmp"  # two downloads must not share a file
+    with open(tmp, "wb") as f:
+        f.write(raw)
+    os.replace(tmp, part_path(i))  # a part exists only if it is complete
 
-    total = len(text)
-    found = 0
-    overlap = len(query) - 1
-    pos = 0
 
-    while pos < total:
-        end = min(pos + CHUNK_SIZE, total)
-        # Include overlap from previous chunk to catch boundary matches
-        start = max(pos - overlap, 0)
-        slice_text = text[start:end]
+def parts_for(gigabytes: float) -> int:
+    count, size = 0, 0
+    while size < gigabytes * 1e9:
+        size += part_info(count)[2] * 8
+        count += 1
+    return count
 
-        found += slice_text.count(query)
 
-        percent = min(end / total * 100, 100.0)
-        filled = min(int(BAR_LEN * end / total), BAR_LEN)
-        bar = "█" * filled + "░" * (BAR_LEN - filled)
-        print(f"\r[{bar}] {percent:5.1f}%  |  Found so far: {found:,}", end="", flush=True)
+def parts_total() -> int:
+    """How many parts a search covers."""
+    if STREAM_PARTS:
+        return STREAM_PARTS
+    count = 0
+    while os.path.exists(part_path(count)):
+        count += 1
+    return count
 
-        pos = end
 
-    print(f"\n\n✅ Done! Found {found:,} occurrence(s) of '{query}' in the file.\n")
-    return found
+def download(gigabytes: float):
+    """Make sure the first `gigabytes` GB of parts exist (existing ones are skipped)."""
+    os.makedirs(PARTS_DIR, exist_ok=True)
+    count, shown = parts_for(gigabytes), 0
+    start = time.time()
+    pool = ThreadPoolExecutor(DOWNLOADS)
+    try:
+        for done, _ in enumerate(pool.map(fetch_part, range(count)), 1):
+            if time.time() - shown >= 2 or done == count:
+                shown = time.time()
+                print(f"⬇️  {done}/{count} parts ({done / count:.1%}), {(shown - start) / 60:.0f} min", flush=True)
+    finally:
+        pool.shutdown(cancel_futures=True)
+
+
+def decompress(raw: bytes, digits: int) -> bytes:
+    """Turn 8-byte words into ASCII digits."""
+    words = np.frombuffer(raw, dtype="<u8")
+    if words.max() >= 10**19:
+        raise RuntimeError("Corrupt part")
+    out = np.empty((len(words), 19), dtype=np.uint8)
+    for s in range(0, len(words), 1 << 16):  # small blocks stay in the CPU cache
+        block = out[s:s + (1 << 16)]
+        # split into 1 + 9 + 9 digits, so most divisions run on fast 32-bit numbers
+        high, low = np.divmod(words[s:s + (1 << 16)], np.uint64(10**9))
+        top, mid = np.divmod(high, np.uint64(10**9))
+        block[:, 0] = top
+        for half, first_col in ((mid.astype(np.uint32), 1), (low.astype(np.uint32), 10)):
+            for col in range(first_col + 8, first_col - 1, -1):
+                half, block[:, col] = np.divmod(half, np.uint32(10))
+    out += ord("0")
+    return out.reshape(-1)[:digits].tobytes()
+
+
+def find_all(data: bytes, needle: bytes, limit: int = 1):
+    """Return (number of matches, including overlapping ones, and the first `limit` indexes)."""
+    count, found = 0, []
+    pos = data.find(needle)
+    while pos != -1:
+        if count < limit:
+            found.append(pos)
+        count += 1
+        pos = data.find(needle, pos + 1)
+    return count, found
+
+
+def scan_part(job):
+    """Worker: get one part (disk, else download to RAM), decompress, search, and let it go."""
+    path, i, digits, needle, limit = job
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            raw = f.read()
+    else:
+        raw = fetch_words(i)
+    data = decompress(raw, digits)
+    edge = len(needle) - 1
+    return (*find_all(data, needle, limit), data[:edge], data[max(len(data) - edge, 0):], len(data))
+
+
+def search(query: str, limit: int = 1):
+    """Search all parts. Returns (count, positions of the first `limit` matches).
+
+    Position N is the Nth digit after the decimal point.
+    """
+    needle = query.encode()
+    jobs = [(part_path(i), i, part_info(i)[3], needle, limit) for i in range(parts_total())]
+    count, found, offset, tail = 0, [], 0, b""
+    edge, start, shown = len(needle) - 1, time.time(), 0
+    with ProcessPoolExecutor(SEARCHERS) as pool:
+        for i, (n, inside, head, end, length) in enumerate(pool.map(scan_part, jobs), 1):
+            # matches that cross from the previous parts into this one come first
+            cross, crossing = find_all(tail + head, needle, limit)
+            found += [offset - len(tail) + p + 1 for p in crossing] + [offset + p + 1 for p in inside]
+            del found[limit:]
+            count += cross + n
+            offset += length
+            joined = tail + end
+            tail = joined[max(len(joined) - edge, 0):]
+            if time.time() - shown >= 2 or i == len(jobs):
+                shown = time.time()
+                print(f"🔍 {i}/{len(jobs)} parts | {offset:,} digits | Found: {count:,} | {(shown - start) / 60:.1f} min", flush=True)
+    return count, found
+
+
+def digits_at(position: int, length: int) -> str:
+    """Read `length` digits starting at `position` (1 = first after the point)."""
+    out, offset = b"", 0
+    for i in range(parts_total()):
+        size = part_info(i)[3]
+        skip = position - 1 + len(out) - offset
+        if skip < size:
+            word, inner = divmod(skip, 19)
+            wanted = min(length - len(out), size - skip)
+            count = -(-(inner + wanted) // 19)
+            if os.path.exists(part_path(i)):
+                with open(part_path(i), "rb") as f:
+                    f.seek(word * 8)
+                    raw = f.read(count * 8)
+            else:
+                raw = fetch_words(i, word, count)
+            out += decompress(raw, count * 19)[inner:inner + wanted]
+        offset += size
+        if len(out) >= length:
+            break
+    return out.decode()
+
+
+def to_digits(query: str):
+    """Digits stay as they are; letters become two digits each. None if it is neither."""
+    if query.isascii() and query.isdigit():
+        return query
+    out = ""
+    for c in query.upper().translate(FINALS):
+        if "A" <= c <= "Z":
+            out += f"{ord(c) - ord('A') + 1:02}"
+        elif c in HEBREW:
+            out += f"{HEBREW.index(c) + 1:02}"
+        else:
+            return None
+    return out or None
+
+
+def compute(n: int) -> bytes:
+    """Compute pi: b"3" followed by n digits after the decimal point."""
+    bits = int((n + 20) * 3.33)  # 20 guard digits, so rounding never reaches digit n
+    return gmpy2.const_pi(bits).digits(10, n + 20)[0][:n + 1].encode()
+
+
+def prepare(args):
+    """Compute and/or download as asked. Returns the computed digits if they are what to search."""
+    n = None
+    if "compute" in args:
+        i = args.index("compute")
+        n = int(args[i + 1])
+        args = args[:i] + args[i + 2:]
+    if len(args) > 1:
+        sys.exit("Usage: python main.py [GB] [compute DIGITS] | real  (--help for options)")
+    gigabytes = float(args[0]) if args else None
+    if n is None:
+        if gigabytes is not None or not os.path.exists(part_path(0)):
+            download(0.1 if gigabytes is None else gigabytes)
+        return None
+
+    print(f"🧮 Computing {n:,} digits...", flush=True)
+    start = time.time()
+    with ProcessPoolExecutor(1) as pool:  # its own process, so the download keeps running
+        job = pool.submit(compute, n)
+        if gigabytes is not None:
+            download(gigabytes)
+        computed = job.result()
+    print(f"✅ Computed. {(time.time() - start) / 60:.1f} min", flush=True)
+    if gigabytes is None:
+        return computed
+
+    with open(part_path(0), "rb") as f:
+        head = decompress(f.read(), part_info(0)[3])
+    common = min(len(head), len(computed) - 1)
+    if head[:common] != computed[1:common + 1]:  # parts start after the "3"
+        sys.exit("❌ Computed and downloaded digits differ")
+    print(f"✅ Computed and downloaded digits agree ({common:,} compared)")
+    downloaded, i = 0, 0
+    while os.path.exists(part_path(i)):
+        downloaded, i = downloaded + part_info(i)[3], i + 1
+    if len(computed) - 1 >= downloaded:
+        print("🔎 Searching the computed digits (they reach further)")
+        return computed
+    print("🔎 Searching the downloaded digits (they reach further)")
+    return None
+
+
+def run_query(query: str, computed, real: bool, show: int, context: int):
+    text, query = query, to_digits(query)
+    if query is None:
+        print("❌ Digits, or letters of one word (English or Hebrew). Try again.\n")
+        return
+    if query != text:
+        print(f"🔤 {text} → {query}")
+    if real:
+        print("∞\n")
+        return
+    limit = max(show, 1)
+    if computed:
+        decimals = computed[1:]
+        count, found = find_all(decimals, query.encode(), limit)
+        found = [p + 1 for p in found]
+    else:
+        count, found = search(query, limit)
+    where = f" First at position {found[0]:,} after the decimal point." if found else ""
+    print(f"✅ Found {count:,} occurrence(s) of {query}.{where}")
+    for position in found[:show]:
+        line = f"   📍 {position:,}"
+        if context:
+            start = max(position - context, 1)
+            length = position - start + len(query) + context
+            around = decimals[start - 1:start - 1 + length].decode() if computed else digits_at(start, length)
+            left, right = position - start, position - start + len(query)
+            line += f": …{around[:left]}[{around[left:right]}]{around[right:]}…"
+        print(line)
+    print(flush=True)
 
 
 def main():
-    # Load or download the file
-    if os.path.exists(CACHE_FILE):
-        print(f"📂 Loading cached file: {CACHE_FILE}")
-        with open(CACHE_FILE, "r", encoding="utf-8") as f:
-            pi_text = f.read()
-        print(f"✅ Loaded {len(pi_text) / (1024*1024):.1f} MB from cache.\n")
-    else:
-        pi_text = download_pi()
+    global PARTS_DIR, SEARCHERS, DOWNLOADS, MIN_FREE, STREAM_PARTS
+    parser = argparse.ArgumentParser(description="Search the digits of pi.")
+    parser.add_argument("words", nargs="*", metavar="WORDS", help="GB to download, and/or: compute DIGITS; or: stream GB; or: real")
+    parser.add_argument("--search", nargs="+", metavar="QUERY", help="search these and exit, without asking")
+    parser.add_argument("--show", type=int, default=0, metavar="N", help="list the first N positions")
+    parser.add_argument("--context", type=int, default=0, metavar="N", help="show N digits on each side (implies --show 1)")
+    parser.add_argument("--dir", default=PARTS_DIR, help="folder of the downloaded parts, e.g. on another drive")
+    parser.add_argument("--workers", type=int, default=SEARCHERS, help="search processes, about 700 MB RAM each (default %(default)s)")
+    parser.add_argument("--downloads", type=int, default=DOWNLOADS, help="parallel downloads (default %(default)s)")
+    parser.add_argument("--keep-free", type=float, default=MIN_FREE / 1024**3, metavar="GB", help="stop downloading below this free space (default %(default)s)")
+    args = parser.parse_intermixed_args()
+    if min(args.workers, args.downloads) < 1 or min(args.show, args.context, args.keep_free) < 0:
+        parser.error("--workers and --downloads start at 1, the other numbers at 0")
+    PARTS_DIR, SEARCHERS, DOWNLOADS = os.path.abspath(args.dir), args.workers, args.downloads
+    MIN_FREE = args.keep_free * 1024**3
+    show = args.show or int(args.context > 0)
 
-    # Search loop
+    real = args.words == ["real"]  # the whole of pi: nothing to download or scan
+    computed = None
+    if args.words[:1] == ["stream"]:
+        if len(args.words) != 2 or not float(args.words[1]) > 0:
+            parser.error("usage: stream GB")
+        # shortcut: every search downloads again; search all queries in one pass if that hurts
+        STREAM_PARTS = parts_for(float(args.words[1]))
+        print(f"🌊 Stream mode: {STREAM_PARTS} parts per search, nothing is saved", flush=True)
+    elif not real:
+        computed = prepare(args.words)
+    if args.search:
+        for query in args.search:
+            run_query(query, computed, real, show, args.context)
+        return
+
     while True:
-        query = input("🔢 Enter the sequence to search for (or 'q' to quit): ").strip()
-
+        query = input("🔢 Enter digits or a word to search for (or 'q' to quit): ").strip()
         if query.lower() == "q":
             print("👋 Goodbye!")
             break
-
-        if not query:
-            print("❌ No sequence entered. Try again.\n")
-            continue
-
-        search_in_text(pi_text, query)
+        run_query(query, computed, real, show, args.context)
 
 
 if __name__ == "__main__":

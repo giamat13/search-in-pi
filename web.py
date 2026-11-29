@@ -1,0 +1,140 @@
+"""Web page for main.py:  python web.py  (then it opens http://127.0.0.1:8314)"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+import main
+
+PORT = 8314
+HERE = os.path.dirname(os.path.abspath(__file__))
+HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+busy = threading.Lock()  # one job at a time: two would write the same parts
+process = None
+
+
+
+def disk_status(folder: str) -> dict:
+    digits = size = i = 0
+    while os.path.exists(path := os.path.join(folder, os.path.basename(main.part_path(i)))):
+        digits, size, i = digits + main.part_info(i)[3], size + os.path.getsize(path), i + 1
+    free = shutil.disk_usage(folder if os.path.isdir(folder) else HERE).free
+    return {"digits": digits, "gigabytes": round(size / 1e9, 1), "free": round(free / 1024**3)}
+
+
+def build_args(s: dict) -> list:
+    """Turn the form into main.py arguments. Raises ValueError on bad input."""
+    def number(name, kind):
+        value = str(s.get(name, "")).strip()
+        return None if value == "" else str(kind(value))
+
+    args = []
+    if s.get("real"):
+        args.append("real")
+    elif (stream := number("stream", float)) is not None:
+        if number("gb", float) is not None or number("compute", int) is not None:
+            raise ValueError("Stream mode cannot be combined with download or compute")
+        args += ["stream", stream]
+    else:
+        if (gb := number("gb", float)) is not None:
+            args.append(gb)
+        if (digits := number("compute", int)) is not None:
+            args += ["compute", digits]
+    for name, kind in (("show", int), ("context", int), ("workers", int), ("downloads", int), ("keep_free", float)):
+        if (value := number(name, kind)) is not None:
+            args.append(f"--{name.replace('_', '-')}={value}")
+    if folder := str(s.get("dir", "")).strip():
+        args.append(f"--dir={folder}")
+    queries = str(s.get("search", "")).split()
+    if any(main.to_digits(q) is None for q in queries):  # also keeps "--flags" out
+        raise ValueError("Search for digits or letters only")
+    if queries:
+        args += ["--search", *queries]
+    return args
+
+
+def kill():
+    if process and process.poll() is None:
+        if os.name == "nt":  # /T also ends the search processes it started
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+        else:
+            os.killpg(process.pid, 9)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def reply(self, code: int, text: str, kind: str = "text/plain"):
+        self.send_response(code)
+        self.send_header("Content-Type", f"{kind}; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(text.encode())
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if self.headers["Host"] not in HOSTS or url.path not in ("/", "/status"):
+            return self.reply(404, "Not found")
+        if url.path == "/status":
+            folder = parse_qs(url.query).get("dir", [main.PARTS_DIR])[0]
+            return self.reply(200, json.dumps(disk_status(folder)), "application/json")
+        with open(os.path.join(HERE, "page.html"), encoding="utf-8") as f:
+            page = f.read()
+        for key, value in (("DIR", main.PARTS_DIR), ("WORKERS", main.SEARCHERS), ("DOWNLOADS", main.DOWNLOADS),
+                           ("FREE", main.MIN_FREE // 1024**3)):
+            page = page.replace(f"__{key}__", str(value).replace("&", "&amp;").replace('"', "&quot;"))
+        self.reply(200, page, "text/html")
+
+    def do_POST(self):
+        # other websites must not control this: the Host check stops DNS rebinding,
+        # and a JSON content type cannot be sent cross-origin without a preflight
+        if self.headers["Host"] not in HOSTS or self.headers["Content-Type"] != "application/json":
+            return self.reply(403, "Forbidden")
+        if self.path == "/stop":
+            kill()
+            return self.reply(200, "Stopped")
+        if self.path != "/run":
+            return self.reply(404, "Not found")
+        try:
+            args = build_args(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        except (ValueError, TypeError, AttributeError) as e:
+            return self.reply(400, f"❌ {e}")
+        if not busy.acquire(blocking=False):
+            return self.reply(409, "❌ A job is already running")
+        try:
+            self.run_job(args)
+        finally:
+            kill()  # also when the browser tab was closed
+            busy.release()
+
+    def run_job(self, args: list):
+        global process
+        process = subprocess.Popen(
+            [sys.executable, "-u", os.path.join(HERE, "main.py"), *args],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"}, start_new_session=True)
+        process.stdin.write(b"q\n")  # without --search it would wait for a question
+        process.stdin.close()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+        for line in process.stdout:
+            if b"Enter the digits" not in line:
+                self.wfile.write(line)
+        code = process.wait()
+        self.wfile.write(f"\n--- {'finished' if code == 0 else f'stopped (code {code})'} ---\n".encode())
+
+
+if __name__ == "__main__":
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    print(f"Open http://127.0.0.1:{PORT}  (Ctrl+C to quit)", flush=True)
+    if "--no-browser" not in sys.argv:
+        webbrowser.open(f"http://127.0.0.1:{PORT}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        kill()

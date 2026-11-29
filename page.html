@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>חיפוש בפאי</title>
+<style>
+  :root { --bg:#0b0f1a; --card:#141a2a; --line:#27304a; --text:#e9ecf5; --dim:#98a3bf; --accent:#6c8cff; --gold:#ffd166 }
+  * { box-sizing:border-box }
+  [hidden] { display:none !important }
+  body { margin:0; font:16px/1.5 system-ui; color:var(--text); background:radial-gradient(900px 500px at 50% -150px,#222d55,var(--bg)) fixed var(--bg) }
+  main { max-width:780px; margin:auto; padding:2rem 1rem 4rem; display:grid; gap:1rem }
+  header { text-align:center }
+  header b { font:700 4rem/1 Georgia,serif; color:var(--gold); display:block }
+  h1 { margin:.2rem 0; font-size:1.7rem }
+  #disk, .dim { color:var(--dim); font-size:.9rem }
+  .card, details { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:1.1rem }
+  form { display:grid; gap:1rem }
+  label { display:grid; gap:.3rem }
+  input { width:100%; font:inherit; color:inherit; background:#0d1220; border:1px solid var(--line); border-radius:10px; padding:.55rem .8rem }
+  input[type=number] { direction:ltr }
+  input:focus-visible, button:focus-visible, summary:focus-visible, .modes input:focus-visible + span { outline:2px solid var(--gold); outline-offset:2px }
+  .searchrow { display:flex; gap:.6rem }
+  .searchrow input { font:1.35rem ui-monospace,monospace; text-align:center }
+  button { font:inherit; font-weight:600; border:0; border-radius:10px; padding:.55rem 1.5rem; background:var(--accent); color:#08102a; cursor:pointer }
+  button:disabled { opacity:.4; cursor:default }
+  #stop { background:#ff7b72 }
+  #history { display:flex; flex-wrap:wrap; gap:.4rem }
+  #history button { background:#222b44; color:var(--text); font-weight:400; padding:.15rem .8rem; border-radius:99px }
+  .modes { display:flex; flex-wrap:wrap; gap:.4rem; border:0; margin:0; padding:0 }
+  .modes legend { margin-bottom:.4rem; color:var(--dim) }
+  .modes label { cursor:pointer }
+  .modes input { position:absolute; opacity:0; width:1px }
+  .modes span { display:block; padding:.4rem 1rem; border:1px solid var(--line); border-radius:99px }
+  .modes input:checked + span { background:var(--accent); border-color:var(--accent); color:#08102a; font-weight:600 }
+  .fields { display:grid; gap:.8rem; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)) }
+  summary { cursor:pointer; color:var(--dim) }
+  details[open] summary { margin-bottom:.8rem }
+  progress { width:100%; height:.7rem; accent-color:var(--accent) }
+  #results { display:grid; gap:1rem }
+  .result h2 { margin:0; font-size:1.1rem; font-weight:500 }
+  .count { font-size:2.6rem; font-weight:700; color:var(--gold); direction:ltr; text-align:right }
+  .digits { direction:ltr; unicode-bidi:isolate; font-family:ui-monospace,monospace; overflow-wrap:anywhere }
+  .hit { display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap; direction:ltr; border-top:1px solid var(--line); padding:.45rem 0 }
+  mark { background:var(--gold); color:#111; border-radius:4px; padding:0 .15rem; font-weight:700 }
+  pre { direction:ltr; text-align:left; margin:0; max-height:40vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem }
+</style>
+<main>
+  <header>
+    <b aria-hidden="true">π</b>
+    <h1>חיפוש בפאי</h1>
+    <div id="disk" aria-live="polite"></div>
+  </header>
+
+  <form id="form">
+    <div class="card" style="display:grid;gap:.8rem">
+      <label for="search">מה לחפש? ספרות או מילה (עברית או אנגלית). אפשר כמה, עם רווח</label>
+      <div class="searchrow">
+        <input id="search" name="search" dir="auto" autocomplete="off" placeholder="999999 שלום">
+        <button id="run">חפש</button>
+        <button type="button" id="stop" hidden>עצור</button>
+      </div>
+      <div id="history" aria-label="חיפושים אחרונים"></div>
+    </div>
+
+    <div class="card" style="display:grid;gap:.8rem">
+      <fieldset class="modes"><legend>איפה לחפש</legend>
+        <label><input type="radio" name="mode" value="disk" checked><span>מה שבדיסק</span></label>
+        <label><input type="radio" name="mode" value="download"><span>הורדה</span></label>
+        <label><input type="radio" name="mode" value="compute"><span>חישוב</span></label>
+        <label><input type="radio" name="mode" value="both"><span>משולב</span></label>
+        <label><input type="radio" name="mode" value="stream"><span>זרימה</span></label>
+        <label><input type="radio" name="mode" value="real"><span>אמיתי ∞</span></label>
+      </fieldset>
+      <div class="dim" id="explain"></div>
+      <div class="fields">
+        <label data-modes="download both">להוריד עד כמה GB<input type="number" name="gb" min="0" step="any" required></label>
+        <label data-modes="compute both">כמה ספרות לחשב<input type="number" name="compute" min="1" required></label>
+        <label data-modes="stream">כמה GB לסרוק<input type="number" name="stream" min="0.001" step="any" required></label>
+      </div>
+    </div>
+
+    <details>
+      <summary>הגדרות מתקדמות</summary>
+      <div class="fields">
+        <label>כמה מיקומים להציג<input type="number" name="show" min="0" value="5"></label>
+        <label>ספרות מסביב לכל תוצאה<input type="number" name="context" min="0" value="10"></label>
+        <label>תיקיית החלקים<input name="dir" dir="ltr" value="__DIR__"></label>
+        <label>תהליכי חיפוש (כ-700MB זיכרון לאחד)<input type="number" name="workers" min="1" value="__WORKERS__"></label>
+        <label>הורדות במקביל<input type="number" name="downloads" min="1" value="__DOWNLOADS__"></label>
+        <label>להשאיר פנוי בדיסק (GB)<input type="number" name="keep_free" min="0" step="any" value="__FREE__"></label>
+      </div>
+    </details>
+  </form>
+
+  <section class="card" id="status" hidden>
+    <progress id="bar" max="1" aria-label="התקדמות"></progress>
+    <div id="eta" aria-live="polite"></div>
+  </section>
+  <section id="results" aria-live="polite"></section>
+  <details id="logbox" hidden><summary>יומן מלא</summary><pre id="log"></pre></details>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const form = $("form"), bar = $("bar"), eta = $("eta"), results = $("results");
+const EXPLAIN = {
+  disk: "מחפש בחלקים שכבר שמורים. אם אין כאלה, מוריד קודם 0.1GB.",
+  download: "מוריד ושומר, ואז מחפש. חלקים שכבר קיימים לא יורדים שוב.",
+  compute: "המחשב מחשב את הספרות בעצמו, בלי להוריד.",
+  both: "מחשב ומוריד במקביל, בודק שהם זהים ומחפש במקור הארוך יותר.",
+  stream: "מוריד, מחפש ומוחק, בלי לתפוס מקום בדיסק. כל חיפוש מוריד מחדש.",
+  real: "בכל פאי, כל רצף מופיע אינסוף פעמים (השערה שעוד לא הוכחה).",
+};
+const el = (tag, text = "", className = "") => Object.assign(document.createElement(tag), {textContent: text, className});
+const post = (url, body) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+
+function showMode() {
+  const mode = form.elements.mode.value;
+  $("explain").textContent = EXPLAIN[mode];
+  for (const label of form.querySelectorAll("[data-modes]")) {
+    label.hidden = !label.dataset.modes.split(" ").includes(mode);
+    label.querySelector("input").disabled = label.hidden;  // disabled fields are not sent
+  }
+}
+
+// remember the settings in this browser
+for (const input of form.querySelectorAll("input")) {
+  const saved = localStorage.getItem("set." + input.name);
+  if (saved !== null) input.type === "radio" ? input.checked = input.value === saved : input.value = saved;
+  input.addEventListener("change", () => localStorage.setItem("set." + input.name, input.value));
+}
+form.addEventListener("change", event => { showMode(); if (event.target.name === "dir") showDisk(); });
+
+function showHistory(add) {
+  let list = JSON.parse(localStorage.getItem("history") || "[]");
+  if (add) {
+    list = [add, ...list.filter(q => q !== add)].slice(0, 8);
+    localStorage.setItem("history", JSON.stringify(list));
+  }
+  $("history").replaceChildren(...list.map(query => {
+    const button = el("button", query);
+    button.type = "button"; button.dir = "auto";
+    button.onclick = () => { $("search").value = query; $("search").focus(); };
+    return button;
+  }));
+}
+
+async function showDisk() {
+  try {
+    const s = await (await fetch("/status?dir=" + encodeURIComponent(form.elements.dir.value))).json();
+    $("disk").textContent = `בדיסק: ${s.digits.toLocaleString()} ספרות (${s.gigabytes} GB) · פנוי: ${s.free} GB`;
+  } catch { $("disk").textContent = ""; }
+}
+
+let phase = null, card = null;  // progress run the estimate is based on; result being filled
+function showLine(line) {
+  let m;
+  if (m = line.match(/^(\S+)\s+(\d+)\/(\d+) parts/u)) {
+    const [, icon, done, total] = m, now = Date.now();
+    if (!phase || phase.key !== icon + total || +done < phase.done) phase = {key: icon + total, start: now, first: +done};
+    phase.done = +done;
+    bar.value = done / total;
+    const left = Math.round((now - phase.start) / (done - phase.first) * (total - done) / 1000);
+    eta.textContent = `${icon === "🔍" ? "מחפש" : "מוריד"} · ${Math.floor(100 * done / total)}% (${done}/${total} חלקים)` +
+      (+done > phase.first && +done < +total ? ` · נשארו בערך ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} דקות` : "");
+    if (m = line.match(/Found: ([\d,]+)/)) eta.textContent += ` · נמצאו ${m[1]}`;
+    return;
+  }
+  $("log").append(line + "\n");
+  if (m = line.match(/^✅ Found ([\d,]+) occurrence\(s\) of (\d+)\./)) {
+    card = el("article", "", "card result");
+    const title = el("h2", "מופעים של ");
+    title.append(el("span", m[2], "digits"));
+    card.append(title, el("div", m[1], "count"));
+    if (m[1] === "0") card.append(el("div", "לא נמצא בטווח הזה. נסה רצף קצר יותר או יותר ספרות.", "dim"));
+    results.append(card);
+  } else if (card && (m = line.match(/📍 ([\d,]+)(?:: (.*))?/))) {
+    const row = el("div", "", "hit"), around = el("span", "", "digits");
+    // [digits] marks the match; built from text nodes, never from HTML
+    (m[2] || "").split(/\[(\d+)\]/).forEach((piece, i) => around.append(i % 2 ? el("mark", piece) : piece));
+    row.append(el("span", "#" + m[1], "dim"), around);
+    card.append(row);
+  } else if (m = line.match(/^🔤 (.*) → (\d+)/)) {
+    results.append(el("div", `${m[1]} = ${m[2]}`, "dim"));
+  } else if (line === "∞") {
+    card = el("article", "", "card result");
+    card.append(el("div", "∞", "count"));
+    results.append(card);
+  } else if (line.startsWith("🧮")) {
+    eta.textContent = "מחשב ספרות…"; bar.removeAttribute("value");
+  } else if (/^(❌|usage|Traceback|main\.py: error)|Error:|Drive almost full/.test(line)) {
+    results.append(el("div", line, "card digits"));
+  }
+}
+
+$("stop").onclick = () => post("/stop", {});
+form.onsubmit = async event => {
+  event.preventDefault();
+  const settings = Object.fromEntries(new FormData(form));
+  if (settings.mode === "real") settings.real = "on";
+  showHistory(settings.search.trim());
+  $("run").disabled = true; $("stop").hidden = false;
+  results.replaceChildren(); $("log").textContent = ""; $("logbox").hidden = false;
+  $("status").hidden = false; bar.removeAttribute("value"); eta.textContent = "מתחיל…"; phase = card = null;
+  let end = "";
+  try {
+    const response = await post("/run", settings);
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let rest = "";
+    for (let r = await reader.read(); !r.done; r = await reader.read()) {
+      const lines = (rest + r.value).split(/\r?\n/);
+      rest = lines.pop();
+      for (const line of lines) {
+        if (line.startsWith("--- ")) end = line; else showLine(line);
+      }
+    }
+    if (rest) showLine(rest);
+    end = end.includes("finished") ? "הסתיים ✓" : "נעצר לפני הסוף. הפרטים ביומן המלא.";
+  } catch (error) { end = "החיבור לשרת נותק: " + error; }
+  eta.textContent = end; bar.value = end.startsWith("הסתיים") ? 1 : 0;
+  $("run").disabled = false; $("stop").hidden = true;
+  showDisk();
+};
+
+showMode(); showHistory(); showDisk();
+</script>
+</html>
