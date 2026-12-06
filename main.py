@@ -20,6 +20,7 @@ START = time.time()  # the clock of --seconds starts here, before the slow impor
 import argparse
 import importlib.util
 import itertools
+import json
 import multiprocessing
 import math
 import re
@@ -56,7 +57,8 @@ HEBREW = "אבגדהוזחטיכלמנסעפצקרשת"
 FINALS = str.maketrans("ךםןףץ", "כמנפצ")
 MAX_RETRIES = 10
 DOWNLOADS = 6
-SEARCHERS = min(6, os.cpu_count() or 1)  # each needs about 700 MB of RAM
+SEARCHERS = max((os.cpu_count() or 2) - 2, 1)  # each needs about 150 MB of RAM; two cores left for the rest
+CHUNK = 1 << 20  # words decompressed and searched at a time by scan_part
 
 
 def part_path(i: int) -> str:
@@ -113,14 +115,21 @@ def parts_for(gigabytes: float) -> int:
     return count
 
 
-def parts_total() -> int:
-    """How many parts a search covers."""
-    if STREAM_PARTS:
-        return STREAM_PARTS
+def parts_on_disk() -> int:
+    """How many parts in a row from part 0 are saved (one folder listing, not a check per file)."""
+    try:
+        names = set(os.listdir(PARTS_DIR))
+    except OSError:
+        return 0
     count = 0
-    while os.path.exists(part_path(count)):
+    while os.path.basename(part_path(count)) in names:
         count += 1
     return count
+
+
+def parts_total() -> int:
+    """How many parts a search covers."""
+    return STREAM_PARTS or parts_on_disk()
 
 
 def download(gigabytes: float):
@@ -225,6 +234,13 @@ def find_all(data: bytes, needle, limit: int = 1, min_end: int = 0):
     """Return (number of matches, including overlapping ones, and the first `limit` indexes)."""
     if isinstance(needle, Rule):
         return needle.find(data, limit, min_end)
+    if not any(needle[:k] == needle[-k:] for k in range(1, len(needle))):
+        # matches can't overlap: count() in C, then find only the first `limit`
+        count, found, pos = data.count(needle), [], -1
+        while len(found) < min(limit, count):
+            pos = data.find(needle, pos + 1)
+            found.append(pos)
+        return count, found
     count, found = 0, []
     pos = data.find(needle)
     while pos != -1:
@@ -250,9 +266,20 @@ def scan_part(job):
                 with open(tmp, "wb") as f:
                     f.write(raw)
                 os.replace(tmp, save_path)  # a part exists only if it is complete
-    data = decompress(raw, digits)[skip:]  # skip: digits of this part already searched elsewhere
-    edge = edge_of(needle)
-    return (*find_all(data, needle, limit), data[:edge], data[max(len(data) - edge, 0):], len(data))
+    # in pieces of CHUNK words: ~50 MB of RAM per worker instead of ~700 MB, and the pieces stay in the CPU cache longer
+    edge, count, found, head, tail, done = edge_of(needle), 0, [], b"", b"", 0
+    for w in range(0, len(raw) // 8, CHUNK):
+        first = w * 19
+        if first + CHUNK * 19 <= skip:
+            continue
+        piece = decompress(raw[w * 8:(w + CHUNK) * 8], min(CHUNK * 19, digits - first))[max(skip - first, 0):]
+        if len(head) < edge:
+            head += piece[:edge - len(head)]
+        n, at = find_all(tail + piece, needle, limit, len(tail))  # tail: matches crossing from the previous piece
+        found += [done - len(tail) + p for p in at][:limit - len(found)]
+        count, done = count + n, done + len(piece)
+        tail = (tail + piece)[-edge:] if edge else b""
+    return count, found, head, tail, done
 
 
 def in_order(pool, jobs):
@@ -320,7 +347,7 @@ def search(query, limit: int = 1):
 def digits_at(position: int, length: int) -> str:
     """Read `length` digits starting at `position` (1 = first after the point)."""
     out, offset = b"", 0
-    for i in range(parts_total()):
+    for i in itertools.count():  # stops once `length` digits are read
         size = part_info(i)[3]
         skip = position - 1 + len(out) - offset
         if skip < size:
@@ -425,10 +452,7 @@ def compute_cached(n: int, folder: str) -> bytes:
 
 
 def disk_digits() -> int:
-    total, i = 0, 0
-    while os.path.exists(part_path(i)):
-        total, i = total + part_info(i)[3], i + 1
-    return total
+    return sum(part_info(i)[3] for i in range(parts_on_disk()))
 
 
 def cached_digits() -> int:
@@ -504,6 +528,25 @@ def time_up():
     os._exit(0)
 
 
+def cached_measure(name, measure, max_age=3600):
+    """measure(), saved in the parts folder for an hour: auto mode then spends its time searching, not measuring."""
+    path = os.path.join(PARTS_DIR, "speed.json")
+    try:
+        with open(path) as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        saved = {}
+    if name in saved and time.time() - saved[name][0] < max_age:
+        return saved[name][1]
+    value = measure()
+    if value is not None:  # a failed network test is tried again next time
+        saved[name] = [time.time(), value]
+        os.makedirs(PARTS_DIR, exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(saved, f)
+    return value
+
+
 def auto(digits, seconds, allow, until=0):
     """Search with the sources in `allow` (cache, disk, download, stream, compute), the fastest way.
     `digits`: search that many digits. `seconds`: search as many as fit in that many seconds in total,
@@ -523,23 +566,24 @@ def auto(digits, seconds, allow, until=0):
         arm_deadline(seconds)
         print("🤖 Measuring the network and this PC...", flush=True)
         if scan:
-            measured = measure_scan(max(seconds * 0.2, 1))  # at most a fifth of the budget
+            measured = cached_measure(f"scan{SEARCHERS}", lambda: measure_scan(max(seconds * 0.2, 1)))  # at most a fifth of the budget
             if measured is None:
                 print("🤖 The network is too slow to use here; searching what is saved", flush=True)
                 scan = False
             else:
                 speed, decode = measured
         if "compute" in allow:
-            cpu, n0 = measure_compute()
+            cpu, n0 = cached_measure("compute", measure_compute)
         left = max(DEADLINE - time.time(), 0)
         by_scan = by_compute = 0
         if scan:
+            latency = SEARCHERS * PART_WORDS * 8 / decode  # nothing counts until the first parts, read side by side, are done
             def scan_seconds(n):  # what is saved is searched at the decode speed, the rest streamed
                 return min(n, have) / 19 * 8 / decode + max(n - have, 0) / 19 * 8 / speed
             lo, hi = 0, 10**14
             while hi - lo > 1000:
                 mid = (lo + hi) // 2
-                lo, hi = (mid, hi) if scan_seconds(mid) <= left else (lo, mid)
+                lo, hi = (mid, hi) if scan_seconds(mid) <= left - latency else (lo, mid)
             by_scan = lo
         if cpu:
             lo, hi = n0, MAX_COMPUTE
@@ -547,7 +591,7 @@ def auto(digits, seconds, allow, until=0):
                 mid = (lo + hi) // 2
                 lo, hi = (mid, hi) if compute_seconds(mid, cpu, n0) <= left * 0.85 else (lo, mid)
             by_compute = lo if compute_seconds(lo, cpu, n0) <= left * 0.85 else 0
-        if by_compute > max(by_scan, have):
+        if by_compute > (by_scan if scan else have):  # scan: what is saved counts only as far as time reaches
             print(f"🤖 Computing {by_compute:,} digits fits best in {left:.0f} s", flush=True)
             return prepare(["compute", str(by_compute)])
         digits = None  # scan as far as the time reaches
@@ -570,13 +614,13 @@ def auto(digits, seconds, allow, until=0):
             return None
         if scan and speed is None:
             print("🤖 Measuring the network and this PC...", flush=True)
-            measured = measure_scan()
+            measured = cached_measure(f"scan{SEARCHERS}", measure_scan)
             if measured is None:
                 scan = False
             else:
                 speed, decode = measured
         if "compute" in allow and cpu is None and digits <= MAX_COMPUTE:
-            cpu, n0 = measure_compute()
+            cpu, n0 = cached_measure("compute", measure_compute)
         stream_s = (digits - have) / 19 * 8 / speed if scan else float("inf")
         compute_s = compute_seconds(digits, cpu, n0) if cpu else float("inf")
         if stream_s == compute_s == float("inf"):
@@ -636,9 +680,7 @@ def prepare(args):
     if head[:common] != computed[1:common + 1]:  # parts start after the "3"
         sys.exit("❌ Computed and downloaded digits differ")
     print(f"✅ Computed and downloaded digits agree ({common:,} compared)")
-    downloaded, i = 0, 0
-    while os.path.exists(part_path(i)):
-        downloaded, i = downloaded + part_info(i)[3], i + 1
+    downloaded = disk_digits()
     if len(computed) - 1 >= downloaded:
         print("🔎 Searching the computed digits (they reach further)")
         return computed
@@ -725,7 +767,7 @@ def main():
     parser.add_argument("--allow", default="cache,disk,download,stream,compute", help="auto mode: sources it may use, from cache,disk,download,stream,compute")
     parser.add_argument("--first", type=int, metavar="N", help="search only the first N digits of the downloaded parts")
     parser.add_argument("--dir", default=PARTS_DIR, help="folder of the downloaded parts, e.g. on another drive")
-    parser.add_argument("--workers", type=int, default=SEARCHERS, help="search processes, about 700 MB RAM each (default %(default)s)")
+    parser.add_argument("--workers", type=int, default=SEARCHERS, help="search processes, about 150 MB RAM each (default %(default)s)")
     parser.add_argument("--downloads", type=int, default=DOWNLOADS, help="parallel downloads (default %(default)s)")
     parser.add_argument("--keep-free", type=float, default=MIN_FREE / 1024**3, metavar="GB", help="stop downloading below this free space (default %(default)s)")
     args = parser.parse_intermixed_args()

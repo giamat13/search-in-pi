@@ -49,3 +49,8 @@ if __name__ == "__main__":
         except ValueError:
             pass
     print("OK")
+
+
+def test_find_all_overlap():
+    assert main.find_all(b"1111", b"11", 5) == (3, [0, 1, 2])
+    assert main.find_all(b"121212", b"12", 2) == (3, [0, 2])
