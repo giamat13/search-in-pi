@@ -50,11 +50,15 @@ def build_args(s: dict) -> list:
             args.append(gb)
         if (digits := number("compute", int)) is not None:
             args += ["compute", digits]
-    for name, kind in (("first", int), ("show", int), ("context", int), ("workers", int), ("downloads", int), ("keep_free", float)):
+    for name, kind in (("grid", int), ("grid_context", int), ("first", int), ("show", int), ("context", int), ("workers", int), ("downloads", int), ("keep_free", float)):
         if (value := number(name, kind)) is not None:
             args.append(f"--{name.replace('_', '-')}={value}")
     if folder := str(s.get("dir", "")).strip():
         args.append(f"--dir={folder}")
+    if bits := str(s.get("bw", "")).strip():
+        if not (bits.isascii() and set(bits) <= {"0", "1"}):
+            raise ValueError("A black and white picture is 0s and 1s only")
+        args.append(f"--bw={bits}")
     queries = str(s.get("search", "")).split()
     if any(main.to_digits(q) is None for q in queries):  # also keeps "--flags" out
         raise ValueError("Search for digits or letters only")

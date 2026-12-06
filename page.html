@@ -24,8 +24,6 @@
   button { font:inherit; font-weight:600; border:0; border-radius:10px; padding:.55rem 1.5rem; background:var(--accent); color:#08102a; cursor:pointer }
   button:disabled { opacity:.4; cursor:default }
   #stop { background:#ff7b72 }
-  #history { display:flex; flex-wrap:wrap; gap:.4rem }
-  #history button { background:#222b44; color:var(--text); font-weight:400; padding:.15rem .8rem; border-radius:99px }
   .modes { display:flex; flex-wrap:wrap; gap:.4rem; border:0; margin:0; padding:0 }
   .modes legend { margin-bottom:.4rem; color:var(--dim) }
   .modes label { cursor:pointer }
@@ -59,7 +57,28 @@
         <button id="run">חפש</button>
         <button type="button" id="stop" hidden>עצור</button>
       </div>
-      <div id="history" aria-label="חיפושים אחרונים"></div>
+      <div class="fields" id="pickers">
+        <label>תאריך<input type="date" id="pickDate"></label>
+        <label>פורמט תאריך<select id="dateFormat">
+          <option value="DDMMYYYY">יום חודש שנה (31122025)</option>
+          <option value="DDMMYY">יום חודש שנה קצרה (311225)</option>
+          <option value="YYYYMMDD">שנה חודש יום (20251231)</option>
+          <option value="MMDDYYYY">חודש יום שנה (12312025)</option></select></label>
+        <label>שעה<input type="time" id="pickTime" step="1"></label>
+        <label>קובץ (תמונה או טקסט)<input type="file" id="pickFile"></label>
+        <label>תמונה: כמה צבעים<select id="imgColors">
+          <option value="bw">שחור לבן (0-4 שחור, 5-9 לבן)</option>
+          <option value="1">9 צבעים (ספרה לפיקסל)</option>
+          <option value="2">99 צבעים (2 ספרות)</option>
+          <option value="3">999 צבעים (3 ספרות)</option></select></label>
+        <label>תמונה: רוחב בפיקסלים<input type="number" id="imgWidth" min="1" max="64" value="4"></label>
+        <label>קובץ טקסט: רווחים<select id="spaces">
+          <option value="keep">עם רווחים (כל מילה חיפוש נפרד)</option>
+          <option value="remove">בלי רווחים (כל הקובץ ברצף אחד)</option></select></label>
+        <label>תמונה/קובץ אחר: כמה ספרות מטביעת האצבע<input type="number" id="printLength" min="1" max="77" placeholder="הכל"></label>
+      </div>
+      <div class="dim" id="pickNote"></div>
+      <canvas id="imgPreview" hidden style="image-rendering:pixelated;border:1px solid var(--line,#888);justify-self:start"></canvas>
     </div>
 
     <div class="card" style="display:grid;gap:.8rem">
@@ -128,25 +147,117 @@ function showMode() {
 }
 
 // remember the settings in this browser
-for (const input of form.querySelectorAll("input")) {
+for (const input of form.querySelectorAll("input[name]")) {  // the pickers have no name and are not remembered
   const saved = localStorage.getItem("set." + input.name);
   if (saved !== null) input.type === "radio" ? input.checked = input.value === saved : input.value = saved;
   input.addEventListener("change", () => localStorage.setItem("set." + input.name, input.value));
 }
 form.addEventListener("change", event => { showMode(); if (event.target.name === "dir") showDisk(); });
 
-function showHistory(add) {
-  let list = JSON.parse(localStorage.getItem("history") || "[]");
-  if (add) {
-    list = [add, ...list.filter(q => q !== add)].slice(0, 8);
-    localStorage.setItem("history", JSON.stringify(list));
+// date, time and file pickers: each adds digits to the search box
+const addToSearch = (digits, note) => {
+  const box = $("search");
+  box.value = (box.value.trim() + " " + digits).trim();
+  $("pickNote").textContent = note;
+};
+$("pickDate").onchange = event => {
+  const [y, m, d] = event.target.value.split("-");
+  if (!y) return;
+  const format = $("dateFormat").value;
+  const digits = {DDMMYYYY: d + m + y, DDMMYY: d + m + y.slice(-2), YYYYMMDD: y + m + d, MMDDYYYY: m + d + y}[format];
+  addToSearch(digits, `תאריך ${d}/${m}/${y} נוסף כ-${digits}`);
+};
+$("pickTime").onchange = event => {
+  const digits = event.target.value.replaceAll(":", "");
+  if (digits) addToSearch(digits, `שעה ${event.target.value} נוספה כ-${digits}`);
+};
+$("pickFile").onchange = async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  if (file.type.startsWith("image/")) { imageFile = file; event.target.value = ""; return runImage(); }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let text = null;
+  try { text = new TextDecoder("utf-8", {fatal: true}).decode(bytes); } catch {}
+  if (text !== null && !text.includes("\0")) {  // a text file: search its first words (and numbers)
+    const words = text.match(/[0-9]+|[A-Za-zא-ת]+/g) || [];
+    if (!words.length) { $("pickNote").textContent = "אין בקובץ מילים או מספרים לחיפוש"; return; }
+    const remove = $("spaces").value === "remove";
+    // with spaces: every different word is its own search; without: the whole file is one long search
+    const query = remove ? words.join("") : [...new Set(words.map(w => w.toLowerCase()))].join(" ");
+    addToSearch(query, `${file.name}: ${remove ? `כל הקובץ ברצף אחד (${words.length} מילים)` : `${query.split(" ").length} מילים שונות, כל אחת חיפוש נפרד`}`);
+  } else {  // an image or any other file: its SHA-256 fingerprint, as decimal digits
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    const decimal = BigInt("0x" + Array.from(hash, b => b.toString(16).padStart(2, "0")).join("")).toString();
+    const length = Math.min(Math.max(+$("printLength").value || decimal.length, 1), decimal.length);
+    addToSearch(decimal.slice(0, length), `${file.name}: טביעת האצבע (SHA-256) של הקובץ, ${length} ספרות`);
   }
-  $("history").replaceChildren(...list.map(query => {
-    const button = el("button", query);
-    button.type = "button"; button.dir = "auto";
-    button.onclick = () => { $("search").value = query; $("search").focus(); };
-    return button;
-  }));
+  event.target.value = "";  // the same file can be picked again
+};
+
+// ---- picture search: every pixel becomes the number of its nearest palette colour ----
+const BASIC = [[0,0,0],[255,255,255],[230,30,30],[30,180,30],[40,60,230],[250,220,30],[30,210,220],[220,40,200],[128,128,128]];
+function hslToRgb(h, s, l) {
+  const f = n => { const k = (n + h * 12) % 12, a = s * Math.min(l, 1 - l); return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
+  return [f(0), f(8), f(4)].map(v => Math.round(v * 255));
+}
+// digits per pixel: 1 = numbers 1-9, 2 = 01-99 (11 hues x 9 lightnesses, the first hue is grey), 3 = 000-999 (the digits are the R, G, B levels)
+function colorOf(d, n, bw) {
+  if (bw) return n <= 4 ? [0, 0, 0] : [255, 255, 255];
+  if (d === 3) return [Math.floor(n / 100) % 10, Math.floor(n / 10) % 10, n % 10].map(v => Math.round(v * 255 / 9));
+  if (d === 1) return n >= 1 && n <= 9 ? BASIC[n - 1] : null;
+  if (n < 1 || n > 99) return null;
+  const hue = Math.floor((n - 1) / 9), l = ((n - 1) % 9 + 1) / 10;
+  return hue === 0 ? Array(3).fill(Math.round(l * 255)) : hslToRgb((hue - 1) * 36 / 360, 1, l);
+}
+let image = null, imageFile = null;  // what was searched: {digits, d, W, H}
+async function runImage() {
+  const bw = $("imgColors").value === "bw", d = bw ? 1 : +$("imgColors").value, W = Math.min(Math.max(+$("imgWidth").value || 4, 1), 64);
+  const bitmap = await createImageBitmap(imageFile);
+  const H = Math.min(Math.max(Math.round(W * bitmap.height / bitmap.width), 1), 64);
+  const canvas = Object.assign(document.createElement("canvas"), {width: W, height: H}), ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H); ctx.drawImage(bitmap, 0, 0, W, H);
+  const pixels = ctx.getImageData(0, 0, W, H).data;
+  // black and white: the picture is a pattern, 0 = any digit 0-4 and 1 = any digit 5-9
+  const numbers = bw ? [0, 1] : [...Array(10 ** d).keys()].filter(n => colorOf(d, n));
+  const colors = bw ? [[0, 0, 0], [255, 255, 255]] : numbers.map(n => colorOf(d, n));
+  const preview = $("imgPreview"); preview.width = W; preview.height = H;
+  const out = preview.getContext("2d"); let digits = "";
+  for (let i = 0; i < W * H; i++) {
+    const [r, g, b] = pixels.subarray(i * 4, i * 4 + 3);
+    let best = 0, bestDistance = Infinity;
+    colors.forEach(([cr, cg, cb], k) => {
+      const distance = (r - cr) ** 2 + (g - cg) ** 2 + (b - cb) ** 2;
+      if (distance < bestDistance) { bestDistance = distance; best = k; }
+    });
+    digits += String(numbers[best]).padStart(d, "0");
+    out.fillStyle = `rgb(${colors[best]})`; out.fillRect(i % W, Math.floor(i / W), 1, 1);
+  }
+  preview.style.width = Math.max(W * 12, 48) + "px"; preview.hidden = false;
+  image = {digits, d, W, H, bw};
+  $("search").value = bw ? "" : digits;  // a black and white picture is not a digit search: it is sent as a pattern
+  const expected = (1e14 / (bw ? 2 : 10) ** digits.length).toExponential(1);
+  $("pickNote").textContent = `${imageFile.name}: ${W}×${H} פיקסלים, ${digits.length} ספרות. צפי מופעים ב-100 טריליון ספרות: ${expected}` +
+    ((bw ? digits.length > 46 : digits.length > 14) ? " (כנראה לא יימצא; נסה פחות פיקסלים או פחות צבעים)" : "");
+}
+$("imgColors").onchange = $("imgWidth").onchange = () => { if (imageFile) runImage(); };
+const imageCanvases = [];
+function drawHit(position, rowDigits, above, digits) {
+  if (!image) return;
+  const {d, W, H, bw} = image, rows = Math.ceil(digits.length / rowDigits), w = rowDigits / d, scale = Math.max(4, Math.floor(320 / w));
+  const canvas = Object.assign(document.createElement("canvas"), {width: w * scale, height: rows * scale});
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#222"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  for (let i = 0; i + d <= digits.length; i += d) {
+    const color = colorOf(d, +digits.slice(i, i + d), bw);
+    if (!color) continue;
+    const px = i / d;
+    ctx.fillStyle = `rgb(${color})`; ctx.fillRect((px % w) * scale, Math.floor(px / w) * scale, scale, scale);
+  }
+  ctx.strokeStyle = "#f0f"; ctx.lineWidth = 2;
+  ctx.strokeRect(1, above * scale + 1, w * scale - 2, H * scale - 2);  // the searched picture; the rest is pi around it
+  const card = el("article", "", "card result");
+  card.append(el("div", "מקום #" + position.toLocaleString(), "dim"), canvas);
+  results.append(card);
 }
 
 async function showDisk() {
@@ -180,6 +291,7 @@ function showLine(line) {
       (left === null ? "" : ` · נשארו בערך ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} דקות`);
     return;
   }
+  if (m = line.match(/^🖼 (\d+) (\d+) (\d+) (\d+)$/)) return drawHit(+m[1], +m[2], +m[3], m[4]);
   $("log").append(line + "\n");
   if (m = line.match(/^✅ Found ([\d,]+) occurrence\(s\) of (\d+)\./)) {
     card = el("article", "", "card result");
@@ -191,7 +303,7 @@ function showLine(line) {
   } else if (card && (m = line.match(/📍 ([\d,]+)(?:: (.*))?/))) {
     const row = el("div", "", "hit"), around = el("span", "", "digits");
     // [digits] marks the match; built from text nodes, never from HTML
-    (m[2] || "").split(/\[(\d+)\]/).forEach((piece, i) => around.append(i % 2 ? el("mark", piece) : piece));
+    (m[2] || "").split(/\[([^\]]+)\]/).forEach((piece, i) => around.append(i % 2 ? el("mark", piece) : piece));
     row.append(el("span", "#" + m[1], "dim"), around);
     card.append(row);
   } else if (m = line.match(/^🔤 (.*) → (\d+)/)) {
@@ -215,7 +327,10 @@ form.onsubmit = async event => {
   const settings = Object.fromEntries(new FormData(form));
   if (settings.mode === "real") settings.real = "on";
   if (settings.mode === "auto") settings.auto = "on";
-  showHistory(settings.search.trim());
+  if (image && (image.bw ? settings.search.trim() === "" : settings.search.trim() === image.digits)) {
+    settings.grid = image.W * image.d;  // draw hits as a picture
+    if (image.bw) settings.bw = image.digits;
+  }
   $("run").disabled = true; $("stop").hidden = false;
   results.replaceChildren(); $("log").textContent = ""; $("logbox").hidden = false;
   $("status").hidden = false; bar.removeAttribute("value"); eta.textContent = "מתחיל…"; phase = card = calc = null;
@@ -242,6 +357,7 @@ form.onsubmit = async event => {
   showDisk();
 };
 
-showMode(); showHistory(); showDisk();
+localStorage.removeItem("history");
+showMode(); showDisk();
 </script>
 </html>

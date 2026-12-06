@@ -6,15 +6,19 @@
     python main.py compute 1000000 100  # both at once; the longer of the two is searched
     python main.py stream 100  # search 100 GB without saving it (parts already on disk are reused)
     python main.py --search shalom  # letters become numbers: A=01..Z=26, א=01..ת=22
+    python main.py --rule rules/date.py --show 10  # your own rule: any date (see rules/date.py)
     python main.py real  # every search answers ∞ (true if pi is normal, which is unproven)
 
 Source: Google's 100 trillion digits, in y-cruncher .ycd files. Every 8 bytes
 hold 19 digits (42% of plain text), so the parts are saved as downloaded.
 
-Options (see --help): --search, --show, --context, --dir, --workers, --downloads, --keep-free
+Options (see --help): --search, --rule, --show, --context, --dir, --workers, --downloads, --keep-free
 """
 import argparse
+import importlib.util
 import math
+import re
+import string
 import os
 import shutil
 import sys
@@ -28,6 +32,8 @@ import requests
 URL = "https://storage.googleapis.com/pi100t/Pi%20-%20Dec%20-%20Chudnovsky/Pi%20-%20Dec%20-%20Chudnovsky%20-%20{}.ycd"
 MAX_COMPUTE = 1_000_000_000
 PREFIX = b""  # digits after the point already in RAM; the parts are searched after them
+GRID = 0  # --grid: digits per picture row; hits are then printed as 🖼 lines for the page to draw
+GRID_CONTEXT = 3  # --grid-context: picture rows to show above and below a hit
 FIRST = float("inf")  # --first: search only this many digits
 PARTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "parts")
 FILE_DIGITS = 100_000_000_000  # digits in each source file
@@ -140,8 +146,57 @@ def decompress(raw: bytes, digits: int) -> bytes:
     return out.reshape(-1)[:digits].tobytes()
 
 
-def find_all(data: bytes, needle: bytes, limit: int = 1):
+class Rule:
+    """A search rule written as a Python file (see rules/date.py): PATTERN (regex over the digits),
+    WIDTH (longest possible match) and optionally check(text) -> bool.
+    shortcut: a match cut by a part boundary may count twice if a shorter alternative also matches there."""
+
+    def __init__(self, path: str = None, pattern: str = None, width: int = None, name: str = None):
+        self.args = {"path": path and os.path.abspath(path), "pattern": pattern, "width": width, "name": name}
+        self.check = None
+        if path:
+            spec = importlib.util.spec_from_file_location("rule_file", self.args["path"])
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            pattern, width = module.PATTERN, module.WIDTH
+            name = getattr(module, "NAME", os.path.basename(path))
+            self.check = getattr(module, "check", None)
+        self.name, self.width = name, int(width)
+        self.regex = re.compile(f"(?=({pattern}))".encode())  # lookahead: overlapping matches too
+
+    def __getstate__(self):  # sent to the search processes as just how to build it again
+        return self.args
+
+    def __setstate__(self, state):
+        self.__init__(**state)
+
+    def find(self, data: bytes, limit: int, min_end: int = 0):
+        """Like find_all. Matches ending before min_end were already counted with the previous part."""
+        count, found = 0, []
+        for m in self.regex.finditer(data):
+            text = m.group(1)
+            if not text or m.start() + len(text) <= min_end or (self.check and not self.check(text.decode())):
+                continue
+            if count < limit:
+                found.append(m.start())
+            count += 1
+        return count, found
+
+    def match_at(self, window: str) -> str:
+        """The text this rule matches at the start of window."""
+        m = self.regex.match(window.encode())
+        return m.group(1).decode() if m else ""
+
+
+def edge_of(needle) -> int:
+    """How many digits a match can reach into the next part."""
+    return (needle.width if isinstance(needle, Rule) else len(needle)) - 1
+
+
+def find_all(data: bytes, needle, limit: int = 1, min_end: int = 0):
     """Return (number of matches, including overlapping ones, and the first `limit` indexes)."""
+    if isinstance(needle, Rule):
+        return needle.find(data, limit, min_end)
     count, found = 0, []
     pos = data.find(needle)
     while pos != -1:
@@ -161,18 +216,18 @@ def scan_part(job):
     else:
         raw = fetch_words(i)
     data = decompress(raw, digits)[skip:]  # skip: digits of this part already searched elsewhere
-    edge = len(needle) - 1
+    edge = edge_of(needle)
     return (*find_all(data, needle, limit), data[:edge], data[max(len(data) - edge, 0):], len(data))
 
 
-def search(query: str, limit: int = 1):
+def search(query, limit: int = 1):
     """Search all parts. Returns (count, positions of the first `limit` matches).
 
     Position N is the Nth digit after the decimal point. PREFIX (computed digits saved earlier)
     is searched first in RAM and the parts only from where it ends.
     """
-    needle = query.encode()
-    edge, start, shown = len(needle) - 1, time.time(), 0
+    needle = query if isinstance(query, Rule) else query.encode()
+    edge, start, shown = edge_of(needle), time.time(), 0
     count, found = find_all(PREFIX, needle, limit)
     found = [p + 1 for p in found]
     offset, tail = len(PREFIX), PREFIX[max(len(PREFIX) - edge, 0):]
@@ -188,7 +243,7 @@ def search(query: str, limit: int = 1):
     with ProcessPoolExecutor(SEARCHERS) as pool:
         for i, (n, inside, head, end, length) in enumerate(pool.map(scan_part, jobs), 1):
             # matches that cross from the previous parts into this one come first
-            cross, crossing = find_all(tail + head, needle, limit)
+            cross, crossing = find_all(tail + head, needle, limit, len(tail))
             found += [offset - len(tail) + p + 1 for p in crossing] + [offset + p + 1 for p in inside]
             del found[limit:]
             count += cross + n
@@ -224,8 +279,14 @@ def digits_at(position: int, length: int) -> str:
     return out.decode()
 
 
+def to_letters(digits: str, alphabet: str) -> str:
+    """The reverse of to_digits for letters: every pair of digits is a letter, or · if it is none."""
+    pairs = (int(digits[i:i + 2]) for i in range(0, len(digits) - 1, 2))
+    return "".join(alphabet[n - 1] if 1 <= n <= len(alphabet) else "·" for n in pairs)
+
+
 def to_digits(query: str):
-    """Digits stay as they are; letters become two digits each. None if it is neither."""
+    """Digits stay as they are; letters become two digits each (A=01, א=01). None if it is neither."""
     if query.isascii() and query.isdigit():
         return query
     out = ""
@@ -234,6 +295,8 @@ def to_digits(query: str):
             out += f"{ord(c) - ord('A') + 1:02}"
         elif c in HEBREW:
             out += f"{HEBREW.index(c) + 1:02}"
+        elif c.isascii() and c.isdigit():  # letters and digits mixed, e.g. a whole file without spaces
+            out += c
         else:
             return None
     return out or None
@@ -443,51 +506,78 @@ def prepare(args):
     return None
 
 
-def run_query(query: str, computed, real: bool, show: int, context: int):
-    text, query = query, to_digits(query)
-    if query is None:
-        print("❌ Digits, or letters of one word (English or Hebrew). Try again.\n")
-        return
-    if query != text:
-        print(f"🔤 {text} → {query}")
-    if real:
-        print("∞\n")
-        return
+def run_query(query, computed, real: bool, show: int, context: int):
+    rule = query if isinstance(query, Rule) else None
+    alphabet = None
+    if rule:
+        label, needle, show = f"rule '{rule.name}'", rule, show or 5
+    else:
+        text, query = query, to_digits(query)
+        if query is None:
+            print("❌ Digits, or letters of one word (English or Hebrew). Try again.\n")
+            return
+        if query != text:
+            print(f"🔤 {text} → {query}")
+        if real:
+            print("∞\n")
+            return
+        label, needle = query, query.encode()
+        # a word: show pi around it as letters too (pairs of digits), not as digits
+        alphabet = None if query == text or any(c.isdigit() for c in text) else             HEBREW if any(c in HEBREW + "ךםןףץ" for c in text) else string.ascii_uppercase
     limit = max(show, 1)
     if computed:
         decimals = computed[1:]
-        count, found = find_all(decimals, query.encode(), limit)
+        count, found = find_all(decimals, needle, limit)
         found = [p + 1 for p in found]
     else:
-        count, found = search(query, limit)
+        count, found = search(needle if rule else query, limit)
     where = f" First at position {found[0]:,} after the decimal point." if found else ""
-    print(f"✅ Found {count:,} occurrence(s) of {query}.{where}")
+    print(f"✅ Found {count:,} occurrence(s) of {label}.{where}")
+
+    def read(start, length):  # digits from RAM when possible
+        if computed:
+            return decimals[start - 1:start - 1 + length].decode()
+        if start - 1 + length <= len(PREFIX):
+            return PREFIX[start - 1:start - 1 + length].decode()
+        return digits_at(start, length)
+
     for position in found[:show]:
+        if GRID:  # a picture: pi in rows of GRID digits, lined up with the hit's first row
+            above = min(GRID_CONTEXT, (position - 1) // GRID)
+            rows = (rule.width if rule else len(query)) // GRID + above + GRID_CONTEXT
+            print(f"🖼 {position} {GRID} {above} {read(position - above * GRID, rows * GRID)}")
+            continue
         line = f"   📍 {position:,}"
-        if context:
+        hit = rule.match_at(read(position, rule.width)) if rule else query
+        if alphabet:
+            pairs = min(-(-context // 2), (position - 1) // 2)  # keep the pairs lined up with the word
+            around = read(position - 2 * pairs, 4 * pairs + len(hit))
+            left, right = 2 * pairs, 2 * pairs + len(hit)
+            letters = lambda part: to_letters(part, alphabet)
+            line += f": …{letters(around[:left])}[{letters(around[left:right])}]{letters(around[right:])}…"
+        elif context or rule:
             start = max(position - context, 1)
-            length = position - start + len(query) + context
-            if computed:
-                around = decimals[start - 1:start - 1 + length].decode()
-            elif start - 1 + length <= len(PREFIX):
-                around = PREFIX[start - 1:start - 1 + length].decode()
-            else:
-                around = digits_at(start, length)
-            left, right = position - start, position - start + len(query)
+            length = position - start + len(hit) + context
+            around = read(start, length)
+            left, right = position - start, position - start + len(hit)
             line += f": …{around[:left]}[{around[left:right]}]{around[right:]}…"
         print(line)
     print(flush=True)
 
 
 def main():
-    global FIRST, PARTS_DIR, SEARCHERS, DOWNLOADS, MIN_FREE, STREAM_PARTS
+    global GRID, GRID_CONTEXT, FIRST, PARTS_DIR, SEARCHERS, DOWNLOADS, MIN_FREE, STREAM_PARTS
     parser = argparse.ArgumentParser(description="Search the digits of pi.")
     parser.add_argument("words", nargs="*", metavar="WORDS", help="GB to download, and/or: compute DIGITS; or: stream GB; or: real")
     parser.add_argument("--search", nargs="+", metavar="QUERY", help="search these and exit, without asking")
+    parser.add_argument("--rule", nargs="+", metavar="FILE", help="search with your own rules, each a Python file (see rules/date.py)")
+    parser.add_argument("--bw", metavar="BITS", help="black and white picture of 0s and 1s, row by row: 0 matches digits 0-4, 1 matches 5-9 (use with --grid)")
     parser.add_argument("--show", type=int, default=0, metavar="N", help="list the first N positions")
     parser.add_argument("--context", type=int, default=0, metavar="N", help="show N digits on each side (implies --show 1)")
     parser.add_argument("--digits", type=int, metavar="N", help="auto mode: search this many digits")
     parser.add_argument("--seconds", type=float, metavar="S", help="auto mode: as many digits as fit in S seconds")
+    parser.add_argument("--grid", type=int, default=0, metavar="N", help="print hits as picture rows of N digits (for the web page)")
+    parser.add_argument("--grid-context", type=int, default=3, metavar="ROWS", help="picture rows around a hit (default %(default)s)")
     parser.add_argument("--first", type=int, metavar="N", help="search only the first N digits of the downloaded parts")
     parser.add_argument("--dir", default=PARTS_DIR, help="folder of the downloaded parts, e.g. on another drive")
     parser.add_argument("--workers", type=int, default=SEARCHERS, help="search processes, about 700 MB RAM each (default %(default)s)")
@@ -498,11 +588,20 @@ def main():
         parser.error("--workers and --downloads start at 1, the other numbers at 0")
     PARTS_DIR, SEARCHERS, DOWNLOADS = os.path.abspath(args.dir), args.workers, args.downloads
     MIN_FREE = args.keep_free * 1024**3
+    GRID, GRID_CONTEXT = max(args.grid, 0), max(args.grid_context, 0)
     if args.first is not None:
         if args.first < 1:
             parser.error("--first starts at 1")
         FIRST = args.first
     show = args.show or int(args.context > 0)
+    if args.bw is not None and not re.fullmatch("[01]+", args.bw):
+        parser.error("--bw is only 0s and 1s")
+    try:
+        rules = [Rule(path) for path in args.rule or []]
+        if args.bw:
+            rules.append(Rule(pattern="".join("[0-4]" if bit == "0" else "[5-9]" for bit in args.bw), width=len(args.bw), name="black and white picture"))
+    except (OSError, AttributeError, SyntaxError, re.error, ValueError) as e:
+        parser.error(f"bad rule file: {e!r}")
 
     real = args.words == ["real"]  # the whole of pi: nothing to download or scan
     computed = None
@@ -518,8 +617,10 @@ def main():
         computed = auto(args.digits, args.seconds)
     elif not real:
         computed = prepare(args.words)
-    if args.search:
-        for query in args.search:
+    if args.search or rules:
+        if real and rules:
+            parser.error("rules cannot be combined with real")
+        for query in [*(args.search or []), *rules]:
             run_query(query, computed, real, show, args.context)
         return
 
