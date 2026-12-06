@@ -14,15 +14,19 @@ hold 19 digits (42% of plain text), so the parts are saved as downloaded.
 
 Options (see --help): --search, --rule, --show, --context, --dir, --workers, --downloads, --keep-free
 """
+import time
+
+START = time.time()  # the clock of --seconds starts here, before the slow imports
 import argparse
 import importlib.util
+import multiprocessing
 import math
 import re
 import string
 import os
 import shutil
 import sys
-import time
+import threading
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 import gmpy2
@@ -31,6 +35,11 @@ import requests
 
 URL = "https://storage.googleapis.com/pi100t/Pi%20-%20Dec%20-%20Chudnovsky/Pi%20-%20Dec%20-%20Chudnovsky%20-%20{}.ycd"
 MAX_COMPUTE = 1_000_000_000
+USE_DISK = True  # auto: may the parts already on disk be used?
+SAVE = False  # auto: save parts fetched while searching
+DEADLINE = None  # auto --seconds: the time the whole run must end
+OVERHEAD = 0.4  # seconds for starting up and stopping, inside the budget
+PARTIAL = {}  # the search in progress: label, count, found, digits (printed if time runs out)
 PREFIX = b""  # digits after the point already in RAM; the parts are searched after them
 GRID = 0  # --grid: digits per picture row; hits are then printed as 🖼 lines for the page to draw
 GRID_CONTEXT = 3  # --grid-context: picture rows to show above and below a hit
@@ -208,13 +217,20 @@ def find_all(data: bytes, needle, limit: int = 1, min_end: int = 0):
 
 
 def scan_part(job):
-    """Worker: get one part (disk, else download to RAM), decompress, search, and let it go."""
-    path, i, digits, skip, needle, limit = job
-    if os.path.exists(path):
+    """Worker: get one part (disk, else download to RAM and maybe save it), decompress, search, and let it go."""
+    path, i, digits, skip, needle, limit, save_path, min_free = job
+    if path and os.path.exists(path):
         with open(path, "rb") as f:
             raw = f.read()
     else:
         raw = fetch_words(i)
+        if save_path:
+            os.makedirs(os.path.dirname(save_path), exist_ok=True)
+            if shutil.disk_usage(os.path.dirname(save_path)).free - len(raw) > min_free:
+                tmp = f"{save_path}.{os.getpid()}.tmp"
+                with open(tmp, "wb") as f:
+                    f.write(raw)
+                os.replace(tmp, save_path)  # a part exists only if it is complete
     data = decompress(raw, digits)[skip:]  # skip: digits of this part already searched elsewhere
     edge = edge_of(needle)
     return (*find_all(data, needle, limit), data[:edge], data[max(len(data) - edge, 0):], len(data))
@@ -230,13 +246,15 @@ def search(query, limit: int = 1):
     edge, start, shown = edge_of(needle), time.time(), 0
     count, found = find_all(PREFIX, needle, limit)
     found = [p + 1 for p in found]
+    PARTIAL.update(count=count, found=list(found), digits=len(PREFIX))
     offset, tail = len(PREFIX), PREFIX[max(len(PREFIX) - edge, 0):]
     jobs, part_start = [], 0
     for i in range(parts_total()):
         size = part_info(i)[3]
         end = min(part_start + size, FIRST)
         if end > offset:
-            jobs.append((part_path(i), i, end - part_start, max(offset - part_start, 0), needle, limit))
+            jobs.append((part_path(i) if USE_DISK else "", i, end - part_start, max(offset - part_start, 0), needle, limit,
+                         part_path(i) if SAVE else "", MIN_FREE))
         part_start += size
         if part_start >= FIRST:
             break
@@ -248,6 +266,7 @@ def search(query, limit: int = 1):
             del found[limit:]
             count += cross + n
             offset += length
+            PARTIAL.update(count=count, found=list(found), digits=offset)
             joined = tail + end
             tail = joined[max(len(joined) - edge, 0):]
             if time.time() - shown >= 2 or i == len(jobs):
@@ -382,12 +401,8 @@ def parts_for_digits(n: int) -> int:
     return count
 
 
-def measure_speeds():
-    """Returns (stream bytes/s, local decode+search bytes/s, network plus decoding, with SEARCHERS parallel workers, seconds to compute N0 digits, N0)."""
-    n0 = 300_000
-    start = time.time()
-    compute(n0)
-    cpu = time.time() - start
+def measure_scan():
+    """Returns (stream bytes/s, network plus decoding, with SEARCHERS parallel workers; local decode bytes/s)."""
     start = time.time()
     with ThreadPoolExecutor(SEARCHERS) as pool:  # stream mode downloads in parallel too
         samples = list(pool.map(lambda i: fetch_words(i, 0, 100_000), range(SEARCHERS)))
@@ -395,70 +410,129 @@ def measure_speeds():
     start = time.time()
     find_all(decompress(samples[0], 100_000 * 19), b"0123456789")
     decode = len(samples[0]) / (time.time() - start) * SEARCHERS  # SEARCHERS processes decode at once
-    return 1 / (1 / net + 1 / decode), decode, cpu, n0  # a stream part is downloaded, then decoded, in each process
+    return 1 / (1 / net + 1 / decode), decode
+
+
+def measure_compute():
+    """Returns (seconds to compute N0 digits, N0)."""
+    n0 = 300_000
+    start = time.time()
+    compute(n0)
+    return time.time() - start, n0
 
 
 def compute_seconds(n: int, cpu: float, n0: int) -> float:
-    return cpu * (n / n0) * (math.log(max(n, 3)) / math.log(n0)) ** 2  # n log^2 n
+    return cpu * (n / n0) ** 1.4  # measured: 300k digits 0.08 s, 3M 1.4 s, 6M 4.4 s here; this stays above those
 
 
-def auto(digits, seconds):
-    """Pick the fastest way to cover `digits` digits (or the most digits possible in `seconds`),
-    combining sources: saved computed digits first, then the parts on disk, then for the rest
-    the faster of streaming the missing parts and computing everything.
+def arm_deadline(seconds: float):
+    """From now on the run ends at START + seconds, whatever it is doing (see time_up)."""
+    global DEADLINE
+    DEADLINE = START + seconds - OVERHEAD
+    timer = threading.Timer(max(DEADLINE - time.time(), 0), time_up)
+    timer.daemon = True
+    timer.start()
+
+
+def time_up():
+    """Print what was found so far and stop everything, the search processes too."""
+    spent = time.time() - START + OVERHEAD
+    searched = PARTIAL.get("digits", 0)
+    if "label" in PARTIAL:
+        found = PARTIAL.get("found", [])
+        where = f" First at position {found[0]:,} after the decimal point." if found else ""
+        print(f"✅ Found {PARTIAL.get('count', 0):,} occurrence(s) of {PARTIAL['label']}.{where}", flush=True)
+        for position in found:
+            print(f"   📍 {position:,}", flush=True)
+    print(f"⏱ {spent:.1f} {searched}", flush=True)
+    for child in multiprocessing.active_children():
+        child.kill()
+    os._exit(0)
+
+
+def auto(digits, seconds, allow):
+    """Search with the sources in `allow` (cache, disk, download, stream, compute), the fastest way.
+    `digits`: search that many digits. `seconds`: search as many as fit in that many seconds in total,
+    measuring included; the run is stopped at the end of them, whatever it is doing. Neither: what
+    is already there (saved computed digits, parts on disk) with no further work.
     Returns the computed digits if they are what to search (else None, with PREFIX/FIRST/STREAM_PARTS set)."""
-    global FIRST, STREAM_PARTS, PREFIX
-    cached, disk = cached_digits(), disk_digits()
+    global FIRST, STREAM_PARTS, PREFIX, USE_DISK, SAVE
+    USE_DISK, SAVE = "disk" in allow, "download" in allow
+    cached = cached_digits() if "cache" in allow else 0
+    disk = disk_digits() if USE_DISK else 0
     have = max(cached, disk)  # digits that need no work at all
-    speed = decode = cpu = n0 = None
-    if digits is None:
-        print("🤖 Measuring the network and this PC...", flush=True)
-        speed, decode, cpu, n0 = measure_speeds()
-        lo, hi = n0, MAX_COMPUTE  # most digits computable in `seconds`
-        while hi - lo > 1000:
-            mid = (lo + hi) // 2
-            lo, hi = (mid, hi) if compute_seconds(mid, cpu, n0) <= seconds else (lo, mid)
-        by_compute = lo if compute_seconds(lo, cpu, n0) <= seconds else 0
-        def stream_seconds(n):  # the saved part is searched at the decode speed, the rest streamed
-            return min(n, have) / 19 * 8 / decode + max(n - have, 0) / 19 * 8 / speed
-        lo, hi = 0, 10**15
-        while hi - lo > 1000:
-            mid = (lo + hi) // 2
-            lo, hi = (mid, hi) if stream_seconds(mid) <= seconds else (lo, mid)
-        by_stream = lo
-        digits = max(by_compute, by_stream, 1000)
-        print(f"🤖 In {seconds:g} s about {digits:,} digits fit", flush=True)
+    scan = bool(allow & {"stream", "download"})
     path = os.path.join(PARTS_DIR, "computed_pi.txt")
-    if cached >= digits:
-        print(f"🤖 Using the saved computed digits (fastest), searching {digits:,}", flush=True)
-        with open(path, "rb") as f:
-            return f.read(digits + 1)
-    FIRST = digits
-    if disk >= digits:
-        print(f"🤖 Using the parts on disk, searching {digits:,} digits", flush=True)
-        return None
-    if speed is None:
+    speed = decode = cpu = n0 = None
+    if seconds is not None:
+        arm_deadline(seconds)
         print("🤖 Measuring the network and this PC...", flush=True)
-        speed, decode, cpu, n0 = measure_speeds()
-    stream_s = (digits - have) / 19 * 8 / speed
-    compute_s = compute_seconds(digits, cpu, n0) if digits <= MAX_COMPUTE else float("inf")
-    print(f"🤖 Estimate for {digits:,} digits: stream the rest {stream_s:.0f} s, compute all {compute_s:.0f} s", flush=True)
-    if compute_s < stream_s:
-        print("🤖 Computing (faster here)", flush=True)
-        return prepare(["compute", str(digits)])
-    if cached > disk:  # the saved digits are searched in RAM, the parts only after them
-        print(f"🤖 Saved digits ({cached:,}) first, then streaming the rest", flush=True)
+        if scan:
+            speed, decode = measure_scan()
+        if "compute" in allow:
+            cpu, n0 = measure_compute()
+        left = max(DEADLINE - time.time(), 0)
+        by_scan = by_compute = 0
+        if scan:
+            def scan_seconds(n):  # what is saved is searched at the decode speed, the rest streamed
+                return min(n, have) / 19 * 8 / decode + max(n - have, 0) / 19 * 8 / speed
+            lo, hi = 0, 10**14
+            while hi - lo > 1000:
+                mid = (lo + hi) // 2
+                lo, hi = (mid, hi) if scan_seconds(mid) <= left else (lo, mid)
+            by_scan = lo
+        if cpu:
+            lo, hi = n0, MAX_COMPUTE
+            while hi - lo > 1000:
+                mid = (lo + hi) // 2
+                lo, hi = (mid, hi) if compute_seconds(mid, cpu, n0) <= left * 0.85 else (lo, mid)
+            by_compute = lo if compute_seconds(lo, cpu, n0) <= left * 0.85 else 0
+        if by_compute > max(by_scan, have):
+            print(f"🤖 Computing {by_compute:,} digits fits best in {left:.0f} s", flush=True)
+            return prepare(["compute", str(by_compute)])
+        digits = None  # scan as far as the time reaches
+        print(f"🤖 Searching as far as {seconds:g} s reach", flush=True)
+    elif digits is None:
+        digits = have
+        if not digits:
+            sys.exit("❌ Nothing saved to search. Give a number of digits or seconds, or allow download, stream or compute.")
+
+    if digits is not None:
+        if cached >= digits:
+            print(f"🤖 Using the saved computed digits, searching {digits:,}", flush=True)
+            with open(path, "rb") as f:
+                return f.read(digits + 1)
+        FIRST = digits
+        if disk >= digits:
+            print(f"🤖 Using the parts on disk, searching {digits:,} digits", flush=True)
+            return None
+        if scan and speed is None:
+            print("🤖 Measuring the network and this PC...", flush=True)
+            speed, decode = measure_scan()
+        if "compute" in allow and cpu is None and digits <= MAX_COMPUTE:
+            cpu, n0 = measure_compute()
+        stream_s = (digits - have) / 19 * 8 / speed if scan else float("inf")
+        compute_s = compute_seconds(digits, cpu, n0) if cpu else float("inf")
+        if stream_s == compute_s == float("inf"):
+            print(f"🤖 Nothing allowed can reach {digits:,} digits; searching the {have:,} that are saved", flush=True)
+            if not have:
+                sys.exit("❌ Nothing saved and no allowed source can produce the digits.")
+            FIRST = have
+            digits = have
+        else:
+            print(f"🤖 Estimate for {digits:,} digits: scan the rest {stream_s:.0f} s, compute all {compute_s:.0f} s", flush=True)
+            if compute_s < stream_s:
+                print("🤖 Computing (faster here)", flush=True)
+                return prepare(["compute", str(digits)])
+            STREAM_PARTS = parts_for_digits(digits)
+    else:
+        STREAM_PARTS = parts_for_digits(min(10**14, max(by_scan * 2, have))) if scan else 0
+    if cached > disk and cached < (digits or float("inf")):  # the saved digits are searched in RAM, the parts only after them
+        print(f"🤖 Saved digits ({cached:,}) first, then the parts", flush=True)
         with open(path, "rb") as f:
             PREFIX = f.read(cached + 1)[1:]
-    else:
+    elif disk:
         print(f"🤖 Parts on disk ({disk:,} digits) first, then the rest", flush=True)
-    count = parts_for_digits(digits)
-    need = sum(part_info(i)[2] * 8 for i in range(count)) - sum(part_info(i)[2] * 8 for i in range(parts_for_digits(disk) if disk else 0))
-    if cached <= disk and shutil.disk_usage(PARTS_DIR).free - need > MIN_FREE:
-        print("🤖 Downloading the rest to disk (the same speed as streaming, and saved for next time)", flush=True)
-        download(0.999 * sum(part_info(i)[2] * 8 for i in range(count)) / 1e9)
-        return None
-    STREAM_PARTS = count
     return None
 
 
@@ -525,6 +599,8 @@ def run_query(query, computed, real: bool, show: int, context: int):
         # a word: show pi around it as letters too (pairs of digits), not as digits
         alphabet = None if query == text or any(c.isdigit() for c in text) else             HEBREW if any(c in HEBREW + "ךםןףץ" for c in text) else string.ascii_uppercase
     limit = max(show, 1)
+    PARTIAL.clear()
+    PARTIAL["label"] = label
     if computed:
         decimals = computed[1:]
         count, found = find_all(decimals, needle, limit)
@@ -578,6 +654,7 @@ def main():
     parser.add_argument("--seconds", type=float, metavar="S", help="auto mode: as many digits as fit in S seconds")
     parser.add_argument("--grid", type=int, default=0, metavar="N", help="print hits as picture rows of N digits (for the web page)")
     parser.add_argument("--grid-context", type=int, default=3, metavar="ROWS", help="picture rows around a hit (default %(default)s)")
+    parser.add_argument("--allow", default="cache,disk,download,stream,compute", help="auto mode: sources it may use, from cache,disk,download,stream,compute")
     parser.add_argument("--first", type=int, metavar="N", help="search only the first N digits of the downloaded parts")
     parser.add_argument("--dir", default=PARTS_DIR, help="folder of the downloaded parts, e.g. on another drive")
     parser.add_argument("--workers", type=int, default=SEARCHERS, help="search processes, about 700 MB RAM each (default %(default)s)")
@@ -612,9 +689,12 @@ def main():
         STREAM_PARTS = parts_for(float(args.words[1]))
         print(f"🌊 Stream mode: {STREAM_PARTS} parts per search, nothing is saved", flush=True)
     elif args.words == ["auto"]:
-        if (args.digits is None) == (args.seconds is None) or min(args.digits or 1, args.seconds or 1) < 1:
-            parser.error("auto needs exactly one of --digits N or --seconds S (both at least 1)")
-        computed = auto(args.digits, args.seconds)
+        if args.digits is not None and args.seconds is not None or min(args.digits or 1, args.seconds or 1) < 1:
+            parser.error("auto takes --digits N or --seconds S, not both (at least 1)")
+        allow = set(args.allow.split(","))
+        if not allow or allow - {"cache", "disk", "download", "stream", "compute"}:
+            parser.error("--allow takes cache, disk, download, stream, compute")
+        computed = auto(args.digits, args.seconds, allow)
     elif not real:
         computed = prepare(args.words)
     if args.search or rules:

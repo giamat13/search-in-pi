@@ -57,10 +57,18 @@
   .drop b { color:var(--ink) }
   #imgPreview { image-rendering:pixelated; border:1px solid var(--ink); justify-self:start; max-width:100% }
 
-  .source { display:grid; gap:.8rem }
-  .source .head { display:grid; grid-template-columns:minmax(160px,230px) 1fr; gap:1rem; align-items:end }
-  @media (max-width:560px) { .source .head { grid-template-columns:1fr } .searchrow { flex-wrap:wrap } #search { font-size:1.35rem } }
+  .source { display:grid; gap:.9rem }
+  @media (max-width:560px) { .searchrow { flex-wrap:wrap } #search { font-size:1.35rem } }
 
+
+  .sources { border:0; padding:0; margin:0; display:grid; gap:.5rem; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)) }
+  .sources legend, .pick legend { padding:0; margin-bottom:.5rem; font-weight:700 }
+  .check { display:flex; gap:.6rem; align-items:flex-start; padding:.6rem .8rem; border:1px solid var(--line); border-radius:6px; cursor:pointer; color:var(--dim) }
+  .check b { display:block; color:var(--ink) }
+  .check input { width:auto; min-height:0; margin-top:.3rem; accent-color:var(--cobalt) }
+  .check:has(input:checked) { border-color:var(--cobalt); background:#f0f2ff }
+  .check:has(input:disabled) { opacity:.45; cursor:default }
+  .source.off .row, .source.off .dim.amount { opacity:.45 }
   details.panel summary { cursor:pointer; color:var(--dim); font-weight:600 }
   details[open] summary { margin-bottom:.9rem }
 
@@ -143,26 +151,20 @@
       <div class="dim" id="pickNote" aria-live="polite" style="margin-top:.6rem"></div>
     </section>
 
-    <section class="panel source" aria-label="איפה לחפש">
-      <div class="head">
-        <label>איפה לחפש<select name="mode" id="mode">
-          <option value="disk">מה שבדיסק</option>
-          <option value="auto">אוטומטי (הכי מהיר)</option>
-          <option value="download">הורדה</option>
-          <option value="compute">חישוב</option>
-          <option value="both">משולב (חישוב והורדה)</option>
-          <option value="stream">זרימה</option>
-          <option value="real">אמיתי ∞</option></select></label>
-        <div class="dim" id="explain"></div>
-      </div>
+    <section class="panel source" id="sources" aria-label="איפה מותר לחפש">
+      <fieldset class="sources"><legend>איפה מותר לחפש</legend>
+        <label class="check"><input type="checkbox" name="src_cache" data-src="cache" checked><span><b>מטמון</b>ספרות שחושבו בעבר ונשמרו. הכי מהיר</span></label>
+        <label class="check"><input type="checkbox" name="src_disk" data-src="disk" checked><span><b>דיסק</b>חלקים שכבר הורדו</span></label>
+        <label class="check"><input type="checkbox" name="src_download" data-src="download"><span><b>הורדה</b>מוריד חלקים חדשים ושומר אותם בדיסק</span></label>
+        <label class="check"><input type="checkbox" name="src_stream" data-src="stream" checked><span><b>זרימה</b>מוריד חלקים בלי לשמור</span></label>
+        <label class="check"><input type="checkbox" name="src_compute" data-src="compute" checked><span><b>חישוב</b>המחשב מחשב את הספרות בעצמו</span></label>
+      </fieldset>
       <div class="row">
-        <label data-modes="disk download both">רק בספרות הראשונות (ריק = הכל)<input type="number" name="first" min="1"></label>
-        <label data-modes="download both">להוריד עד כמה GB<input type="number" name="gb" min="0" step="any" required></label>
-        <label data-modes="compute both">כמה ספרות לחשב<input type="number" name="compute" min="1" required></label>
-        <label data-modes="auto">כמה ספרות (או ריק, ולמלא זמן)<input type="number" name="digits" min="1"></label>
-        <label data-modes="auto">או: כמה שניות להקדיש<input type="number" name="seconds" min="1" step="any"></label>
-        <label data-modes="stream">כמה GB לסרוק<input type="number" name="stream" min="0.001" step="any" required></label>
+        <label>כמה ספרות לחפש<input type="number" name="digits" min="1" data-forget></label>
+        <label>או: כמה שניות בסך הכל<input type="number" name="seconds" min="1" step="any" data-forget></label>
       </div>
+      <div class="dim amount">שניות: הזמן כולל את הבדיקות והחיפוש. כשהוא נגמר הכול נעצר, והתוצאות הן עד אז. ריק בשניהם: רק מה שכבר שמור, בלי עבודה נוספת. מהמקורות המותרים נבחר המהיר ביותר, ואפשר לשלב אותם.</div>
+      <label class="check"><input type="checkbox" name="real" id="real"><span><b>אמיתי ∞</b>בכל פאי כל רצף מופיע אינסוף פעמים (השערה שעוד לא הוכחה). מבטל את כל השאר</span></label>
     </section>
 
     <details class="panel">
@@ -188,34 +190,27 @@
 <script>
 const $ = id => document.getElementById(id);
 const form = $("form"), bar = $("bar"), eta = $("eta"), results = $("results");
-const EXPLAIN = {
-  disk: "מחפש בחלקים שכבר שמורים. אם אין כאלה, מוריד קודם 0.1GB.",
-  download: "מוריד ושומר, ואז מחפש. חלקים שכבר קיימים לא יורדים שוב.",
-  compute: "המחשב מחשב את הספרות בעצמו, בלי להוריד.",
-  both: "מחשב ומוריד במקביל, בודק שהם זהים ומחפש במקור הארוך יותר.",
-  stream: "מוריד, מחפש ומוחק, בלי לתפוס מקום בדיסק. כל חיפוש מוריד מחדש.",
-  auto: "בוחר לבד את הדרך המהירה: ספרות שמורות מחישוב, אחר כך חלקי הדיסק, ואם צריך עוד, זרימה או חישוב לפי מהירות האינטרנט והמחשב. בוחרים כמה ספרות או כמה שניות.",
-  real: "בכל פאי, כל רצף מופיע אינסוף פעמים (השערה שעוד לא הוכחה).",
-};
 const el = (tag, text = "", className = "") => Object.assign(document.createElement(tag), {textContent: text, className});
 const post = (url, body) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
 
-function showMode() {
-  const mode = form.elements.mode.value;
-  $("explain").textContent = EXPLAIN[mode];
-  for (const label of form.querySelectorAll("[data-modes]")) {
-    label.hidden = !label.dataset.modes.split(" ").includes(mode);
-    label.querySelector("input").disabled = label.hidden;  // disabled fields are not sent
-  }
+function showSources() {  // "real" needs nothing else, so it switches the rest off
+  const off = $("real").checked;
+  for (const input of $("sources").querySelectorAll("input:not(#real)")) input.disabled = off;
+  $("sources").classList.toggle("off", off);
 }
 
 // remember the settings in this browser (the pickers have no name and are not remembered)
 for (const input of form.querySelectorAll("input[name], select[name]")) {
+  if (input.dataset.forget !== undefined) continue;  // digits and seconds must not come back together
   const saved = localStorage.getItem("set." + input.name);
-  if (saved !== null) input.value = saved;
-  input.addEventListener("change", () => localStorage.setItem("set." + input.name, input.value));
+  const box = input.type === "checkbox";
+  if (saved !== null) box ? input.checked = saved === "1" : input.value = saved;
+  input.addEventListener("change", () => localStorage.setItem("set." + input.name, box ? +input.checked : input.value));
 }
-form.addEventListener("change", event => { showMode(); if (event.target.name === "dir") showDisk(); });
+form.addEventListener("change", event => { showSources(); if (event.target.name === "dir") showDisk(); });
+for (const [one, other] of [["digits", "seconds"], ["seconds", "digits"]]) {  // a number of digits or a time, not both
+  form.elements[one].addEventListener("input", () => { if (form.elements[one].value) form.elements[other].value = ""; });
+}
 
 // tabs: one kind of input at a time
 const tabs = [...document.querySelectorAll(".tab")];
@@ -384,6 +379,13 @@ function showLine(line) {
       (left === null ? "" : ` · נשארו בערך ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} דקות`);
     return;
   }
+  if (m = line.match(/^⏱ ([\d.]+) (\d+)$/)) {
+    const searched = +m[2];
+    results.append(el("div", searched
+      ? `הזמן נגמר אחרי ${m[1]} שניות. נסרקו ${searched.toLocaleString()} ספרות, והתוצאות הן עד כאן.`
+      : `הזמן נגמר אחרי ${m[1]} שניות לפני שהסתיים שלב ראשון. נסה יותר שניות.`, "panel dim"));
+    return;
+  }
   if (m = line.match(/^🖼 (\d+) (\d+) (\d+) (\d+)$/)) return drawHit(+m[1], +m[2], +m[3], m[4]);
   $("log").append(line + "\n");
   if (m = line.match(/^✅ Found ([\d,]+) occurrence\(s\) of (.+?)\./)) {
@@ -418,8 +420,10 @@ $("stop").onclick = () => post("/stop", {});
 form.onsubmit = async event => {
   event.preventDefault();
   const settings = Object.fromEntries(new FormData(form));
-  if (settings.mode === "real") settings.real = "on";
-  if (settings.mode === "auto") settings.auto = "on";
+  if (!settings.real) {
+    settings.auto = "on";
+    settings.allow = [...form.querySelectorAll("[data-src]")].filter(box => box.checked).map(box => box.dataset.src).join(",");
+  }
   if (image && (image.bw ? settings.search.trim() === "" : settings.search.trim() === image.digits)) {
     settings.grid = image.W * image.d;  // draw hits as a picture
     if (image.bw) settings.bw = image.digits;
@@ -451,6 +455,6 @@ form.onsubmit = async event => {
 };
 
 localStorage.removeItem("history");
-showMode(); showDisk();
+showSources(); showDisk();
 </script>
 </html>

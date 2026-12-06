@@ -37,7 +37,10 @@ def build_args(s: dict) -> list:
     if s.get("real"):
         args.append("real")
     elif s.get("auto"):
-        args.append("auto")
+        allow = [a for a in str(s.get("allow", "")).split(",") if a]
+        if not allow or set(allow) - {"cache", "disk", "download", "stream", "compute"}:
+            raise ValueError("Choose at least one place to search")
+        args += ["auto", f"--allow={','.join(allow)}"]
         for name, kind in (("digits", int), ("seconds", float)):
             if (value := number(name, kind)) is not None:
                 args.append(f"--{name}={value}")
