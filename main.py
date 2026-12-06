@@ -27,6 +27,7 @@ import requests
 
 URL = "https://storage.googleapis.com/pi100t/Pi%20-%20Dec%20-%20Chudnovsky/Pi%20-%20Dec%20-%20Chudnovsky%20-%20{}.ycd"
 MAX_COMPUTE = 1_000_000_000
+PREFIX = b""  # digits after the point already in RAM; the parts are searched after them
 FIRST = float("inf")  # --first: search only this many digits
 PARTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "parts")
 FILE_DIGITS = 100_000_000_000  # digits in each source file
@@ -153,13 +154,13 @@ def find_all(data: bytes, needle: bytes, limit: int = 1):
 
 def scan_part(job):
     """Worker: get one part (disk, else download to RAM), decompress, search, and let it go."""
-    path, i, digits, needle, limit = job
+    path, i, digits, skip, needle, limit = job
     if os.path.exists(path):
         with open(path, "rb") as f:
             raw = f.read()
     else:
         raw = fetch_words(i)
-    data = decompress(raw, digits)
+    data = decompress(raw, digits)[skip:]  # skip: digits of this part already searched elsewhere
     edge = len(needle) - 1
     return (*find_all(data, needle, limit), data[:edge], data[max(len(data) - edge, 0):], len(data))
 
@@ -167,18 +168,23 @@ def scan_part(job):
 def search(query: str, limit: int = 1):
     """Search all parts. Returns (count, positions of the first `limit` matches).
 
-    Position N is the Nth digit after the decimal point.
+    Position N is the Nth digit after the decimal point. PREFIX (computed digits saved earlier)
+    is searched first in RAM and the parts only from where it ends.
     """
     needle = query.encode()
-    jobs, remaining = [], FIRST
-    for i in range(parts_total()):
-        if remaining <= 0:
-            break
-        size = min(part_info(i)[3], remaining)
-        jobs.append((part_path(i), i, size, needle, limit))
-        remaining -= size
-    count, found, offset, tail = 0, [], 0, b""
     edge, start, shown = len(needle) - 1, time.time(), 0
+    count, found = find_all(PREFIX, needle, limit)
+    found = [p + 1 for p in found]
+    offset, tail = len(PREFIX), PREFIX[max(len(PREFIX) - edge, 0):]
+    jobs, part_start = [], 0
+    for i in range(parts_total()):
+        size = part_info(i)[3]
+        end = min(part_start + size, FIRST)
+        if end > offset:
+            jobs.append((part_path(i), i, end - part_start, max(offset - part_start, 0), needle, limit))
+        part_start += size
+        if part_start >= FIRST:
+            break
     with ProcessPoolExecutor(SEARCHERS) as pool:
         for i, (n, inside, head, end, length) in enumerate(pool.map(scan_part, jobs), 1):
             # matches that cross from the previous parts into this one come first
@@ -294,6 +300,105 @@ def compute_cached(n: int, folder: str) -> bytes:
     return digits
 
 
+def disk_digits() -> int:
+    total, i = 0, 0
+    while os.path.exists(part_path(i)):
+        total, i = total + part_info(i)[3], i + 1
+    return total
+
+
+def cached_digits() -> int:
+    path = os.path.join(PARTS_DIR, "computed_pi.txt")
+    return max(os.path.getsize(path) - 1, 0) if os.path.exists(path) else 0
+
+
+def parts_for_digits(n: int) -> int:
+    count, total = 0, 0
+    while total < n:
+        total, count = total + part_info(count)[3], count + 1
+    return count
+
+
+def measure_speeds():
+    """Returns (stream bytes/s, local decode+search bytes/s, network plus decoding, with SEARCHERS parallel workers, seconds to compute N0 digits, N0)."""
+    n0 = 300_000
+    start = time.time()
+    compute(n0)
+    cpu = time.time() - start
+    start = time.time()
+    with ThreadPoolExecutor(SEARCHERS) as pool:  # stream mode downloads in parallel too
+        samples = list(pool.map(lambda i: fetch_words(i, 0, 100_000), range(SEARCHERS)))
+    net = sum(map(len, samples)) / (time.time() - start)
+    start = time.time()
+    find_all(decompress(samples[0], 100_000 * 19), b"0123456789")
+    decode = len(samples[0]) / (time.time() - start) * SEARCHERS  # SEARCHERS processes decode at once
+    return 1 / (1 / net + 1 / decode), decode, cpu, n0  # a stream part is downloaded, then decoded, in each process
+
+
+def compute_seconds(n: int, cpu: float, n0: int) -> float:
+    return cpu * (n / n0) * (math.log(max(n, 3)) / math.log(n0)) ** 2  # n log^2 n
+
+
+def auto(digits, seconds):
+    """Pick the fastest way to cover `digits` digits (or the most digits possible in `seconds`),
+    combining sources: saved computed digits first, then the parts on disk, then for the rest
+    the faster of streaming the missing parts and computing everything.
+    Returns the computed digits if they are what to search (else None, with PREFIX/FIRST/STREAM_PARTS set)."""
+    global FIRST, STREAM_PARTS, PREFIX
+    cached, disk = cached_digits(), disk_digits()
+    have = max(cached, disk)  # digits that need no work at all
+    speed = decode = cpu = n0 = None
+    if digits is None:
+        print("🤖 Measuring the network and this PC...", flush=True)
+        speed, decode, cpu, n0 = measure_speeds()
+        lo, hi = n0, MAX_COMPUTE  # most digits computable in `seconds`
+        while hi - lo > 1000:
+            mid = (lo + hi) // 2
+            lo, hi = (mid, hi) if compute_seconds(mid, cpu, n0) <= seconds else (lo, mid)
+        by_compute = lo if compute_seconds(lo, cpu, n0) <= seconds else 0
+        def stream_seconds(n):  # the saved part is searched at the decode speed, the rest streamed
+            return min(n, have) / 19 * 8 / decode + max(n - have, 0) / 19 * 8 / speed
+        lo, hi = 0, 10**15
+        while hi - lo > 1000:
+            mid = (lo + hi) // 2
+            lo, hi = (mid, hi) if stream_seconds(mid) <= seconds else (lo, mid)
+        by_stream = lo
+        digits = max(by_compute, by_stream, 1000)
+        print(f"🤖 In {seconds:g} s about {digits:,} digits fit", flush=True)
+    path = os.path.join(PARTS_DIR, "computed_pi.txt")
+    if cached >= digits:
+        print(f"🤖 Using the saved computed digits (fastest), searching {digits:,}", flush=True)
+        with open(path, "rb") as f:
+            return f.read(digits + 1)
+    FIRST = digits
+    if disk >= digits:
+        print(f"🤖 Using the parts on disk, searching {digits:,} digits", flush=True)
+        return None
+    if speed is None:
+        print("🤖 Measuring the network and this PC...", flush=True)
+        speed, decode, cpu, n0 = measure_speeds()
+    stream_s = (digits - have) / 19 * 8 / speed
+    compute_s = compute_seconds(digits, cpu, n0) if digits <= MAX_COMPUTE else float("inf")
+    print(f"🤖 Estimate for {digits:,} digits: stream the rest {stream_s:.0f} s, compute all {compute_s:.0f} s", flush=True)
+    if compute_s < stream_s:
+        print("🤖 Computing (faster here)", flush=True)
+        return prepare(["compute", str(digits)])
+    if cached > disk:  # the saved digits are searched in RAM, the parts only after them
+        print(f"🤖 Saved digits ({cached:,}) first, then streaming the rest", flush=True)
+        with open(path, "rb") as f:
+            PREFIX = f.read(cached + 1)[1:]
+    else:
+        print(f"🤖 Parts on disk ({disk:,} digits) first, then the rest", flush=True)
+    count = parts_for_digits(digits)
+    need = sum(part_info(i)[2] * 8 for i in range(count)) - sum(part_info(i)[2] * 8 for i in range(parts_for_digits(disk) if disk else 0))
+    if cached <= disk and shutil.disk_usage(PARTS_DIR).free - need > MIN_FREE:
+        print("🤖 Downloading the rest to disk (the same speed as streaming, and saved for next time)", flush=True)
+        download(0.999 * sum(part_info(i)[2] * 8 for i in range(count)) / 1e9)
+        return None
+    STREAM_PARTS = count
+    return None
+
+
 def prepare(args):
     """Compute and/or download as asked. Returns the computed digits if they are what to search."""
     n = None
@@ -362,7 +467,12 @@ def run_query(query: str, computed, real: bool, show: int, context: int):
         if context:
             start = max(position - context, 1)
             length = position - start + len(query) + context
-            around = decimals[start - 1:start - 1 + length].decode() if computed else digits_at(start, length)
+            if computed:
+                around = decimals[start - 1:start - 1 + length].decode()
+            elif start - 1 + length <= len(PREFIX):
+                around = PREFIX[start - 1:start - 1 + length].decode()
+            else:
+                around = digits_at(start, length)
             left, right = position - start, position - start + len(query)
             line += f": …{around[:left]}[{around[left:right]}]{around[right:]}…"
         print(line)
@@ -376,6 +486,8 @@ def main():
     parser.add_argument("--search", nargs="+", metavar="QUERY", help="search these and exit, without asking")
     parser.add_argument("--show", type=int, default=0, metavar="N", help="list the first N positions")
     parser.add_argument("--context", type=int, default=0, metavar="N", help="show N digits on each side (implies --show 1)")
+    parser.add_argument("--digits", type=int, metavar="N", help="auto mode: search this many digits")
+    parser.add_argument("--seconds", type=float, metavar="S", help="auto mode: as many digits as fit in S seconds")
     parser.add_argument("--first", type=int, metavar="N", help="search only the first N digits of the downloaded parts")
     parser.add_argument("--dir", default=PARTS_DIR, help="folder of the downloaded parts, e.g. on another drive")
     parser.add_argument("--workers", type=int, default=SEARCHERS, help="search processes, about 700 MB RAM each (default %(default)s)")
@@ -400,6 +512,10 @@ def main():
         # shortcut: every search downloads again; search all queries in one pass if that hurts
         STREAM_PARTS = parts_for(float(args.words[1]))
         print(f"🌊 Stream mode: {STREAM_PARTS} parts per search, nothing is saved", flush=True)
+    elif args.words == ["auto"]:
+        if (args.digits is None) == (args.seconds is None) or min(args.digits or 1, args.seconds or 1) < 1:
+            parser.error("auto needs exactly one of --digits N or --seconds S (both at least 1)")
+        computed = auto(args.digits, args.seconds)
     elif not real:
         computed = prepare(args.words)
     if args.search:

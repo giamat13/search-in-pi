@@ -36,6 +36,11 @@ def build_args(s: dict) -> list:
     args = []
     if s.get("real"):
         args.append("real")
+    elif s.get("auto"):
+        args.append("auto")
+        for name, kind in (("digits", int), ("seconds", float)):
+            if (value := number(name, kind)) is not None:
+                args.append(f"--{name}={value}")
     elif (stream := number("stream", float)) is not None:
         if number("gb", float) is not None or number("compute", int) is not None:
             raise ValueError("Stream mode cannot be combined with download or compute")

@@ -68,6 +68,7 @@
         <label><input type="radio" name="mode" value="download"><span>הורדה</span></label>
         <label><input type="radio" name="mode" value="compute"><span>חישוב</span></label>
         <label><input type="radio" name="mode" value="both"><span>משולב</span></label>
+        <label><input type="radio" name="mode" value="auto"><span>אוטומטי ⚡</span></label>
         <label><input type="radio" name="mode" value="stream"><span>זרימה</span></label>
         <label><input type="radio" name="mode" value="real"><span>אמיתי ∞</span></label>
       </fieldset>
@@ -76,6 +77,8 @@
         <label data-modes="disk download both">לחפש רק ב-X ספרות ראשונות (ריק = הכל)<input type="number" name="first" min="1"></label>
         <label data-modes="download both">להוריד עד כמה GB<input type="number" name="gb" min="0" step="any" required></label>
         <label data-modes="compute both">כמה ספרות לחשב<input type="number" name="compute" min="1" required></label>
+        <label data-modes="auto">כמה ספרות (או השאר ריק ומלא זמן)<input type="number" name="digits" min="1"></label>
+        <label data-modes="auto">או: כמה שניות להקדיש<input type="number" name="seconds" min="1" step="any"></label>
         <label data-modes="stream">כמה GB לסרוק<input type="number" name="stream" min="0.001" step="any" required></label>
       </div>
     </div>
@@ -109,6 +112,7 @@ const EXPLAIN = {
   compute: "המחשב מחשב את הספרות בעצמו, בלי להוריד.",
   both: "מחשב ומוריד במקביל, בודק שהם זהים ומחפש במקור הארוך יותר.",
   stream: "מוריד, מחפש ומוחק, בלי לתפוס מקום בדיסק. כל חיפוש מוריד מחדש.",
+  auto: "בוחר לבד את הדרך המהירה: קודם ספרות שמורות מחישוב, אחר כך חלקי הדיסק, ואם צריך עוד, זרימה או חישוב לפי מהירות האינטרנט והמחשב. בוחרים כמה ספרות, או כמה שניות, והוא יעשה הכי הרבה ספרות שאפשר בזמן הזה.",
   real: "בכל פאי, כל רצף מופיע אינסוף פעמים (השערה שעוד לא הוכחה).",
 };
 const el = (tag, text = "", className = "") => Object.assign(document.createElement(tag), {textContent: text, className});
@@ -196,6 +200,8 @@ function showLine(line) {
     card = el("article", "", "card result");
     card.append(el("div", "∞", "count"));
     results.append(card);
+  } else if (line.startsWith("🤖")) {
+    eta.textContent = line.slice(2).trim(); bar.removeAttribute("value");
   } else if (line.startsWith("🧮")) {
     eta.textContent = "מחשב ספרות…"; bar.removeAttribute("value");
   } else if (/^(❌|usage|Traceback|main\.py: error)|Error:|Drive almost full/.test(line)) {
@@ -208,11 +214,13 @@ form.onsubmit = async event => {
   event.preventDefault();
   const settings = Object.fromEntries(new FormData(form));
   if (settings.mode === "real") settings.real = "on";
+  if (settings.mode === "auto") settings.auto = "on";
   showHistory(settings.search.trim());
   $("run").disabled = true; $("stop").hidden = false;
   results.replaceChildren(); $("log").textContent = ""; $("logbox").hidden = false;
   $("status").hidden = false; bar.removeAttribute("value"); eta.textContent = "מתחיל…"; phase = card = calc = null;
   let end = "";
+  const began = Date.now();
   try {
     const response = await post("/run", settings);
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -227,6 +235,8 @@ form.onsubmit = async event => {
     if (rest) showLine(rest);
     end = end.includes("finished") ? "הסתיים ✓" : "נעצר לפני הסוף. הפרטים ביומן המלא.";
   } catch (error) { end = "החיבור לשרת נותק: " + error; }
+  const secs = Math.round((Date.now() - began) / 100) / 10;
+  end += ` · סה"כ ${secs >= 60 ? `${Math.floor(secs / 60)}:${String(Math.round(secs % 60)).padStart(2, "0")} דקות` : `${secs} שניות`}`;
   eta.textContent = end; bar.value = end.startsWith("הסתיים") ? 1 : 0;
   $("run").disabled = false; $("stop").hidden = true;
   showDisk();
