@@ -19,6 +19,7 @@ import time
 START = time.time()  # the clock of --seconds starts here, before the slow imports
 import argparse
 import importlib.util
+import itertools
 import multiprocessing
 import math
 import re
@@ -44,6 +45,7 @@ PREFIX = b""  # digits after the point already in RAM; the parts are searched af
 GRID = 0  # --grid: digits per picture row; hits are then printed as 🖼 lines for the page to draw
 GRID_CONTEXT = 3  # --grid-context: picture rows to show above and below a hit
 FIRST = float("inf")  # --first: search only this many digits
+UNTIL = 0  # --until: stop searching once this many matches were found (0 = search it all)
 PARTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "parts")
 FILE_DIGITS = 100_000_000_000  # digits in each source file
 DATA_START = 200               # header bytes before the first word
@@ -253,6 +255,18 @@ def scan_part(job):
     return (*find_all(data, needle, limit), data[:edge], data[max(len(data) - edge, 0):], len(data))
 
 
+def in_order(pool, jobs):
+    """Like pool.map, but only a few jobs are queued at a time (map queues all of them first: 422,000 parts stall it)."""
+    jobs, queued = iter(jobs), []
+    for job in itertools.islice(jobs, SEARCHERS * 3):
+        queued.append(pool.submit(scan_part, job))
+    while queued:
+        result = queued.pop(0).result()
+        for job in itertools.islice(jobs, 1):
+            queued.append(pool.submit(scan_part, job))
+        yield result
+
+
 def search(query, limit: int = 1):
     """Search all parts. Returns (count, positions of the first `limit` matches).
 
@@ -275,9 +289,12 @@ def search(query, limit: int = 1):
         part_start += size
         if part_start >= FIRST:
             break
+    if UNTIL and count >= UNTIL:
+        jobs = []  # the saved digits already hold as many as asked for
     print(f"🔍 0/{len(jobs)} parts | {offset:,} digits | Found: {count:,} | 0.0 min", flush=True)  # the bar shows at once, the first part takes a while
-    with ProcessPoolExecutor(SEARCHERS) as pool:
-        for i, (n, inside, head, end, length) in enumerate(pool.map(scan_part, jobs), 1):
+    pool = ProcessPoolExecutor(SEARCHERS)
+    try:
+        for i, (n, inside, head, end, length) in enumerate(in_order(pool, jobs), 1):
             # matches that cross from the previous parts into this one come first
             cross, crossing = find_all(tail + head, needle, limit, len(tail))
             found += [offset - len(tail) + p + 1 for p in crossing] + [offset + p + 1 for p in inside]
@@ -287,9 +304,16 @@ def search(query, limit: int = 1):
             PARTIAL.update(count=count, found=list(found), digits=offset)
             joined = tail + end
             tail = joined[max(len(joined) - edge, 0):]
-            if time.time() - shown >= 2 or i == len(jobs):
+            enough = UNTIL and count >= UNTIL
+            if time.time() - shown >= 2 or i == len(jobs) or enough:
                 shown = time.time()
                 print(f"🔍 {i}/{len(jobs)} parts | {offset:,} digits | Found: {count:,} | {(shown - start) / 60:.1f} min", flush=True)
+            if enough:  # --until: that is as many as asked for, leave the rest of the parts alone
+                for child in multiprocessing.active_children():
+                    child.kill()
+                break
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     return count, found
 
 
@@ -480,7 +504,7 @@ def time_up():
     os._exit(0)
 
 
-def auto(digits, seconds, allow):
+def auto(digits, seconds, allow, until=0):
     """Search with the sources in `allow` (cache, disk, download, stream, compute), the fastest way.
     `digits`: search that many digits. `seconds`: search as many as fit in that many seconds in total,
     measuring included; the run is stopped at the end of them, whatever it is doing. Neither: what
@@ -494,6 +518,7 @@ def auto(digits, seconds, allow):
     scan = bool(allow & {"stream", "download"})
     path = os.path.join(PARTS_DIR, "computed_pi.txt")
     speed = decode = cpu = n0 = None
+    by_scan = 0
     if seconds is not None:
         arm_deadline(seconds)
         print("🤖 Measuring the network and this PC...", flush=True)
@@ -527,6 +552,8 @@ def auto(digits, seconds, allow):
             return prepare(["compute", str(by_compute)])
         digits = None  # scan as far as the time reaches
         print(f"🤖 Searching as far as {seconds:g} s reach", flush=True)
+    elif until and scan:  # as far as it takes to find that many: all the parts, in order, stopping at the last needed
+        by_scan = 10**14
     elif digits is None:
         digits = have
         if not digits:
@@ -637,7 +664,7 @@ def run_query(query, computed, real: bool, show: int, context: int):
         label, needle = query, query.encode()
         # a word: show pi around it as letters too (pairs of digits), not as digits
         alphabet = None if query == text or any(c.isdigit() for c in text) else             HEBREW if any(c in HEBREW + "ךםןףץ" for c in text) else string.ascii_uppercase
-    limit = max(show, 1)
+    limit = max(show, UNTIL, 1)
     PARTIAL.clear()
     PARTIAL["label"] = label
     if computed:
@@ -682,7 +709,7 @@ def run_query(query, computed, real: bool, show: int, context: int):
 
 
 def main():
-    global GRID, GRID_CONTEXT, FIRST, PARTS_DIR, SEARCHERS, DOWNLOADS, MIN_FREE, STREAM_PARTS
+    global GRID, GRID_CONTEXT, FIRST, PARTS_DIR, SEARCHERS, DOWNLOADS, MIN_FREE, STREAM_PARTS, UNTIL
     parser = argparse.ArgumentParser(description="Search the digits of pi.")
     parser.add_argument("words", nargs="*", metavar="WORDS", help="GB to download, and/or: compute DIGITS; or: stream GB; or: real")
     parser.add_argument("--search", nargs="+", metavar="QUERY", help="search these and exit, without asking")
@@ -691,6 +718,7 @@ def main():
     parser.add_argument("--show", type=int, default=0, metavar="N", help="list the first N positions")
     parser.add_argument("--context", type=int, default=0, metavar="N", help="show N digits on each side (implies --show 1)")
     parser.add_argument("--digits", type=int, metavar="N", help="auto mode: search this many digits")
+    parser.add_argument("--until", type=int, metavar="N", help="auto mode: search until N matches are found")
     parser.add_argument("--seconds", type=float, metavar="S", help="auto mode: as many digits as fit in S seconds")
     parser.add_argument("--grid", type=int, default=0, metavar="N", help="print hits as picture rows of N digits (for the web page)")
     parser.add_argument("--grid-context", type=int, default=3, metavar="ROWS", help="picture rows around a hit (default %(default)s)")
@@ -729,12 +757,13 @@ def main():
         STREAM_PARTS = parts_for(float(args.words[1]))
         print(f"🌊 Stream mode: {STREAM_PARTS} parts per search, nothing is saved", flush=True)
     elif args.words == ["auto"]:
-        if args.digits is not None and args.seconds is not None or min(args.digits or 1, args.seconds or 1) < 1:
-            parser.error("auto takes --digits N or --seconds S, not both (at least 1)")
+        if sum(v is not None for v in (args.digits, args.seconds, args.until)) > 1 or min(args.digits or 1, args.seconds or 1, args.until or 1) < 1:
+            parser.error("auto takes one of --digits N, --seconds S or --until N (at least 1)")
+        UNTIL = args.until or 0
         allow = set(args.allow.split(","))
         if not allow or allow - {"cache", "disk", "download", "stream", "compute"}:
             parser.error("--allow takes cache, disk, download, stream, compute")
-        computed = auto(args.digits, args.seconds, allow)
+        computed = auto(args.digits, args.seconds, allow, UNTIL)
     elif not real:
         computed = prepare(args.words)
     if args.search or rules:

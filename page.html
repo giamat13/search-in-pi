@@ -52,7 +52,7 @@
   .pill:has(input:checked)::before { content:"✓" }
   .pill:has(input:disabled) { opacity:.4; cursor:default }
   .pill:has(input:focus-visible) { outline:3px solid var(--cobalt); outline-offset:2px }
-  .two { display:grid; grid-template-columns:1fr 1fr; gap:.5rem }
+  .three { display:grid; grid-template-columns:repeat(3,1fr); gap:.5rem }
   #side form > .searchrow { position:sticky; top:-.9rem; z-index:1; background:var(--panel); padding:.9rem 0 .2rem; margin-top:-.9rem }
   #side details > summary { list-style:none; display:flex; justify-content:space-between }
   #side details > summary::after { content:"▾"; color:var(--muted) }
@@ -144,11 +144,13 @@
           <label class="pill" title="מוריד בלי לשמור"><input type="checkbox" name="src_stream" data-src="stream" checked>זרימה</label>
           <label class="pill" title="המחשב מחשב את הספרות"><input type="checkbox" name="src_compute" data-src="compute" checked>חישוב</label>
         </div>
-        <div class="two">
-          <label>כמה ספרות<input type="number" name="digits" min="1" data-forget></label>
-          <label>או שניות<input type="number" name="seconds" min="1" step="any" data-forget></label>
+        <div class="dim" id="limitHint">עד איפה לחפש: למלא בדיוק אחד</div>
+        <div class="three">
+          <label>ספרות<input type="number" name="digits" min="1" data-forget data-limit></label>
+          <label>שניות<input type="number" name="seconds" min="1" step="any" data-forget data-limit></label>
+          <label>מופעים<input type="number" name="until" min="1" data-forget data-limit title="לעצור כשנמצאו כל כך הרבה מופעים"></label>
         </div>
-        <div class="dim">השניות כוללות בדיקות וחיפוש, ובסופן הכול נעצר. ריק בשניהם: רק מה שכבר שמור.</div>
+        <div class="dim">שניות כוללות בדיקות וחיפוש, ובסופן הכול נעצר. מופעים: עוצר כשנמצאו כל כך הרבה (למשל 5).</div>
         <label class="check" id="realbox"><input type="checkbox" name="real" id="real"><span><b>אמיתי ∞</b>בכל פאי כל רצף מופיע (השערה שלא הוכחה). מבטל את כל השאר</span></label>
       </div>
     </details>
@@ -363,8 +365,9 @@ for (const input of form.querySelectorAll("input[name], select[name]")) {
   input.addEventListener("change", () => localStorage.setItem("set." + input.name, box ? +input.checked : input.value));
 }
 form.addEventListener("change", event => { showSources(); if (event.target.name === "dir") showDisk(); });
-for (const [one, other] of [["digits", "seconds"], ["seconds", "digits"]]) {  // a number of digits or a time, not both
-  form.elements[one].addEventListener("input", () => { if (form.elements[one].value) form.elements[other].value = ""; });
+const limits = [...form.querySelectorAll("[data-limit]")];  // digits, seconds or matches: exactly one
+for (const box of limits) {
+  box.addEventListener("input", () => { if (box.value) for (const other of limits) if (other !== box) other.value = ""; });
 }
 
 // date, time and file pickers: each adds digits to the search box
@@ -479,7 +482,9 @@ async function showDisk() {
   } catch { $("disk").textContent = ""; }
 }
 
-let phase = null, card = null, calc = null, budget = 0;  // progress run the estimate is based on; result being filled
+let phase = null, card = null, calc = null, budget = 0, runStart = 0, untilGoal = 0, perMatch = 1;
+const duration = secs => secs > 3.15e9 ? "לא ריאלי" : secs >= 86400 * 2 ? `כ-${Math.round(secs / 86400).toLocaleString()} ימים`
+  : secs >= 3600 ? `כ-${(secs / 3600).toFixed(1)} שעות` : secs >= 60 ? `כ-${Math.round(secs / 60)} דקות` : `כ-${Math.max(Math.round(secs), 1)} שניות`;  // progress run the estimate is based on; result being filled
 function showLine(line) {
   let m;
   if (m = line.match(/^(\S+)\s+(\d+)\/(\d+) parts/u)) {
@@ -491,6 +496,11 @@ function showLine(line) {
     eta.textContent = `${icon === "🔍" ? "מחפש" : "מוריד"} · ${Math.floor(100 * done / total)}% (${done}/${total} חלקים)` +
       (!budget && +done > phase.first && +done < +total ? ` · נשארו בערך ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} דקות` : "");
     if (m = line.match(/Found: ([\d,]+)/)) eta.textContent += ` · נמצאו ${m[1]}`;
+    if (untilGoal && m) {  // time to the wanted number of matches: matches come about every perMatch digits, at the speed measured so far
+      const scanned = +line.match(/\| ([\d,]+) digits/)[1].replaceAll(",", ""), found = +m[1].replaceAll(",", "");
+      const speed = scanned / Math.max((now - runStart) / 1000, 0.5), secs = Math.max(untilGoal - found, 0) * perMatch / speed;
+      eta.textContent = eta.textContent.replace(/ · נשארו.*?דקות/, "") + (found >= untilGoal ? "" : ` · צפי להגיע ל-${untilGoal}: ${duration(secs)} (הערכה)`);
+    }
     return;
   }
   if (m = line.match(/^📏 (\d+)$/)) { wall.limit = Math.max(wall.limit, +m[1]); return; }
@@ -561,6 +571,11 @@ $("stop").onclick = () => post("/stop", {});
 form.onsubmit = async event => {
   event.preventDefault();
   const settings = Object.fromEntries(new FormData(form));
+  if (!settings.real && !limits.some(box => box.value)) {  // one of digits, seconds, matches is a must
+    $("limitHint").style.cssText = "color:#c8372d;font-weight:700"; $("sources").open = true; limits[0].focus();
+    return;
+  }
+  $("limitHint").style.cssText = "";
   if (!settings.real) {
     settings.auto = "on";
     settings.allow = [...form.querySelectorAll("[data-src]")].filter(box => box.checked).map(box => box.dataset.src).join(",");
@@ -584,6 +599,12 @@ form.onsubmit = async event => {
   let end = "";
   const began = Date.now();
   budget = !settings.real && +settings.seconds > 0 ? +settings.seconds : 0;
+  runStart = Date.now(); untilGoal = !settings.real && +settings.until > 0 ? +settings.until : 0;
+  // about one match per 10^length digits (2^length for black and white): the longest search is the slowest
+  perMatch = Math.max(1, ...wall.patterns.map(p => /\[/.test(p) ? 2 ** (p.match(/\[/g) || []).length : 10 ** p.length));
+  if (untilGoal) {
+    eta.textContent = `מתחיל · צפי: ${untilGoal * perMatch > 3e14 ? "כנראה לא יימצא ב-100 טריליון ספרות" : `אחרי כ-${(untilGoal * perMatch).toExponential(1)} ספרות`}`;
+  }
   const clock = budget && setInterval(() => {  // a run with seconds: the bar is the time, so it always moves
     const spent = (Date.now() - began) / 1000;
     bar.value = Math.min(spent / budget, 1);

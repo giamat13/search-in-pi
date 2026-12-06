@@ -52,9 +52,11 @@ def build_args(s: dict) -> list:
         if not allow or set(allow) - {"cache", "disk", "download", "stream", "compute"}:
             raise ValueError("Choose at least one place to search")
         args += ["auto", f"--allow={','.join(allow)}"]
-        for name, kind in (("digits", int), ("seconds", float)):
-            if (value := number(name, kind)) is not None:
-                args.append(f"--{name}={value}")
+        given = [(name, value) for name, kind in (("digits", int), ("seconds", float), ("until", int))
+                 if (value := number(name, kind)) is not None]
+        if len(given) != 1:
+            raise ValueError("Fill in exactly one: digits, seconds or number of matches")
+        args.append(f"--{given[0][0]}={given[0][1]}")
     elif (stream := number("stream", float)) is not None:
         if number("gb", float) is not None or number("compute", int) is not None:
             raise ValueError("Stream mode cannot be combined with download or compute")
@@ -131,8 +133,10 @@ class Handler(BaseHTTPRequestHandler):
             args = build_args(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
         except (ValueError, TypeError, AttributeError) as e:
             return self.reply(400, f"❌ {e}")
-        if not busy.acquire(blocking=False):
-            return self.reply(409, "❌ A job is already running")
+        if not busy.acquire(blocking=False):  # an old run (a closed tab, a reload): the newest request replaces it
+            kill()
+            if not busy.acquire(timeout=10):
+                return self.reply(409, "❌ A job is already running")
         try:
             self.run_job(args)
         finally:
