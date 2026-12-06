@@ -29,7 +29,7 @@ import os
 import shutil
 import sys
 import threading
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, wait
 
 import gmpy2
 import numpy as np
@@ -37,8 +37,8 @@ import requests
 
 URL = "https://storage.googleapis.com/pi100t/Pi%20-%20Dec%20-%20Chudnovsky/Pi%20-%20Dec%20-%20Chudnovsky%20-%20{}.ycd"
 MAX_COMPUTE = 1_000_000_000
-USE_DISK = True  # auto: may the parts already on disk be used?
-SAVE = False  # auto: save parts fetched while searching
+USE_DISK = True  # may the parts already on disk be used?
+SAVE = False  # save what is fetched or computed while searching (--save)
 DEADLINE = None  # auto --seconds: the time the whole run must end
 OVERHEAD = 0.4  # seconds for starting up and stopping, inside the budget
 PARTIAL = {}  # the search in progress: label, count, found, digits (printed if time runs out)
@@ -46,23 +46,59 @@ PREFIX = b""  # digits after the point already in RAM; the parts are searched af
 GRID = 0  # --grid: digits per picture row; hits are then printed as 🖼 lines for the page to draw
 GRID_CONTEXT = 3  # --grid-context: picture rows to show above and below a hit
 FIRST = float("inf")  # --first: search only this many digits
+MORE = False  # auto: computed digits that held too few matches may be followed by fetched parts
 UNTIL = 0  # --until: stop searching once this many matches were found (0 = search it all)
 PARTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "parts")
 FILE_DIGITS = 100_000_000_000  # digits in each source file
 DATA_START = 200               # header bytes before the first word
 PART_WORDS = 12_500_000        # 100 MB per part; don't change while parts/ has files
-MIN_FREE = 10 * 1024**3        # never fill the drive below this
+MIN_FREE = 100 * 1024**3       # never fill the drive below this (--keep-free)
+BUDGET = float("inf")          # most bytes the saved parts may take (--budget); infinite = until MIN_FREE is left
 STREAM_PARTS = 0               # stream mode: how many parts to search; 0 = those on disk
 HEBREW = "אבגדהוזחטיכלמנסעפצקרשת"
 FINALS = str.maketrans("ךםןףץ", "כמנפצ")
 MAX_RETRIES = 10
 DOWNLOADS = 6
 SEARCHERS = max((os.cpu_count() or 2) - 2, 1)  # each needs about 150 MB of RAM; two cores left for the rest
+DOWNLOADED = None  # bytes downloaded by all search processes, shared (see init_worker); shown so a slow network does not look stuck
+PEEK_WORDS = 500_000  # 4 MB: the first look at pi when nothing is saved
 CHUNK = 1 << 20  # words decompressed and searched at a time by scan_part
 
 
-def part_path(i: int) -> str:
-    return os.path.join(PARTS_DIR, f"part_{i:06d}.bin")
+def part_path(i: int, folder: str = None, ext: str = "bin") -> str:
+    return os.path.join(folder or PARTS_DIR, f"part_{i:06d}.{ext}")
+
+
+def part_file(i: int, folder: str = None):
+    """The saved file of part i as (path, plain digits?), else None. .txt holds plain digits, .bin the compressed words."""
+    for ext in ("txt", "bin"):
+        path = part_path(i, folder, ext)
+        if os.path.exists(path):
+            return path, ext == "txt"
+    return None
+
+
+def parts_on_disk(folder: str = None) -> int:
+    """How many parts in a row from part 0 are saved (one folder listing, not a check per file)."""
+    try:
+        names = set(os.listdir(folder or PARTS_DIR))
+    except OSError:
+        return 0
+    count = 0
+    while os.path.basename(part_path(count)) in names or os.path.basename(part_path(count, ext="txt")) in names:
+        count += 1
+    return count
+
+
+def pick_format(i: int, folder: str, budget: float, min_free: float):
+    """How to save part i: plain digits while they fit in the budget, then compressed (2.4x smaller), else not at all."""
+    _, _, words, digits = part_info(i)
+    used = sum(e.stat().st_size for e in os.scandir(folder) if e.is_file())
+    free = shutil.disk_usage(folder).free
+    for ext, size in (("txt", digits), ("bin", words * 8)):
+        if used + size <= budget and free - size > min_free:
+            return ext
+    return None  # shortcut: parts already saved are never squeezed to make room; raise the budget or free space instead
 
 
 def part_info(i: int):
@@ -83,11 +119,18 @@ def fetch_words(i: int, skip: int = 0, count: int = None) -> bytes:
     headers = {"Accept-Encoding": "identity", "Range": f"bytes={start}-{start + count * 8 - 1}"}
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            r = requests.get(URL.format(file), headers=headers, timeout=60)
+            r = requests.get(URL.format(file), headers=headers, timeout=60, stream=True)
             r.raise_for_status()
-            if r.status_code != 206 or len(r.content) != count * 8:
+            chunks = []
+            for chunk in r.iter_content(1 << 20):
+                chunks.append(chunk)
+                if DOWNLOADED is not None:
+                    with DOWNLOADED.get_lock():
+                        DOWNLOADED.value += len(chunk)
+            content = b"".join(chunks)
+            if r.status_code != 206 or len(content) != count * 8:
                 raise requests.ConnectionError("Bad or truncated response")
-            return r.content
+            return content
         except requests.RequestException as e:
             if attempt == MAX_RETRIES:
                 raise
@@ -96,7 +139,7 @@ def fetch_words(i: int, skip: int = 0, count: int = None) -> bytes:
 
 
 def fetch_part(i: int):
-    if os.path.exists(part_path(i)):
+    if part_file(i):
         return
     if shutil.disk_usage(PARTS_DIR).free < MIN_FREE:
         raise RuntimeError("Drive almost full, stopping.")
@@ -115,16 +158,36 @@ def parts_for(gigabytes: float) -> int:
     return count
 
 
-def parts_on_disk() -> int:
-    """How many parts in a row from part 0 are saved (one folder listing, not a check per file)."""
-    try:
-        names = set(os.listdir(PARTS_DIR))
-    except OSError:
-        return 0
-    count = 0
-    while os.path.basename(part_path(count)) in names:
-        count += 1
-    return count
+POWERS = 10 ** np.arange(18, -1, -1, dtype=np.uint64)
+
+
+def compress_part(i: int, folder: str):
+    """Turn the plain digits file of part i into the compressed one (8 bytes per 19 digits)."""
+    plain, packed = part_path(i, folder, "txt"), part_path(i, folder, "bin")
+    tmp = f"{packed}.{os.getpid()}.tmp"
+    with open(plain, "rb") as src, open(tmp, "wb") as dst:
+        while block := src.read(19 << 20):
+            block = block.ljust(-(-len(block) // 19) * 19, b"0")  # the last word of a part is padded
+            digits = np.frombuffer(block, np.uint8).reshape(-1, 19) - ord("0")
+            dst.write((digits.astype(np.uint64) * POWERS).sum(axis=1, dtype=np.uint64).astype("<u8").tobytes())
+    os.replace(tmp, packed)
+    os.remove(plain)
+
+
+def rebalance(folder: str, budget: float):
+    """Bring the saved parts under `budget` bytes: compress the most advanced plain parts first (the early ones stay
+    plain unless there is no other way), and when all are compressed, drop the most advanced ones."""
+    while True:
+        files = [(e.name, e.stat().st_size) for e in os.scandir(folder) if e.name.startswith("part_") and not e.name.endswith(".tmp")]
+        if sum(size for _, size in files) <= budget:
+            return
+        plain = [name for name, _ in files if name.endswith(".txt")]
+        if plain:
+            compress_part(int(max(plain)[5:11]), folder)
+        elif files:
+            os.remove(os.path.join(folder, max(files)[0]))
+        else:
+            return
 
 
 def parts_total() -> int:
@@ -251,35 +314,73 @@ def find_all(data: bytes, needle, limit: int = 1, min_end: int = 0):
     return count, found
 
 
+def pieces(raw, plain, skip: int, digits: int):
+    """Yield (index of its first digit, digits) of one part in pieces: from the plain file `plain`, else decoded from `raw`."""
+    if plain:
+        with open(plain, "rb") as f:
+            f.seek(skip)
+            first = skip
+            while first < digits and (piece := f.read(min(CHUNK * 19, digits - first))):
+                yield first, piece
+                first += len(piece)
+        return
+    for w in range(skip // 19 // CHUNK * CHUNK, len(raw) // 8, CHUNK):
+        if w * 19 < digits:
+            yield w * 19, decompress(raw[w * 8:(w + CHUNK) * 8], min(CHUNK * 19, digits - w * 19))
+
+
 def scan_part(job):
-    """Worker: get one part (disk, else download to RAM and maybe save it), decompress, search, and let it go."""
-    path, i, digits, skip, needle, limit, save_path, min_free = job
-    if path and os.path.exists(path):
-        with open(path, "rb") as f:
-            raw = f.read()
-    else:
+    """Worker: get one part (saved file, else download it and maybe save it), search it in pieces, let it go."""
+    use_disk, folder, i, digits, skip, needle, limit, save, budget, min_free = job
+    saved = part_file(i, folder) if use_disk else None
+    raw, out, tmp, final = None, None, None, None
+    if saved is None:
         raw = fetch_words(i)
-        if save_path:
-            os.makedirs(os.path.dirname(save_path), exist_ok=True)
-            if shutil.disk_usage(os.path.dirname(save_path)).free - len(raw) > min_free:
-                tmp = f"{save_path}.{os.getpid()}.tmp"
+        ext = None
+        if save:
+            os.makedirs(folder, exist_ok=True)
+            ext = pick_format(i, folder, budget, min_free)
+        if ext == "txt" and (skip or digits != part_info(i)[3]):
+            ext = "bin"  # plain digits are written while searching, which needs the whole part
+        if ext:
+            final = part_path(i, folder, ext)
+            tmp = f"{final}.{os.getpid()}.tmp"  # a part exists only if it is complete
+            if ext == "bin":
                 with open(tmp, "wb") as f:
                     f.write(raw)
-                os.replace(tmp, save_path)  # a part exists only if it is complete
+                os.replace(tmp, final)
+                tmp = None
+            else:
+                out = open(tmp, "wb")
+    elif not saved[1]:
+        with open(saved[0], "rb") as f:
+            raw = f.read()
     # in pieces of CHUNK words: ~50 MB of RAM per worker instead of ~700 MB, and the pieces stay in the CPU cache longer
     edge, count, found, head, tail, done = edge_of(needle), 0, [], b"", b"", 0
-    for w in range(0, len(raw) // 8, CHUNK):
-        first = w * 19
-        if first + CHUNK * 19 <= skip:
-            continue
-        piece = decompress(raw[w * 8:(w + CHUNK) * 8], min(CHUNK * 19, digits - first))[max(skip - first, 0):]
-        if len(head) < edge:
-            head += piece[:edge - len(head)]
-        n, at = find_all(tail + piece, needle, limit, len(tail))  # tail: matches crossing from the previous piece
-        found += [done - len(tail) + p for p in at][:limit - len(found)]
-        count, done = count + n, done + len(piece)
-        tail = (tail + piece)[-edge:] if edge else b""
+    try:
+        for first, piece in pieces(raw, saved and saved[1] and saved[0], skip, digits):
+            if out:
+                out.write(piece)
+            piece = piece[max(skip - first, 0):]
+            if len(head) < edge:
+                head += piece[:edge - len(head)]
+            n, at = find_all(tail + piece, needle, limit, len(tail))  # tail: matches crossing from the previous piece
+            found += [done - len(tail) + p for p in at][:limit - len(found)]
+            count, done = count + n, done + len(piece)
+            tail = (tail + piece)[-edge:] if edge else b""
+        if out:
+            out.close()
+            os.replace(tmp, final)
+    finally:
+        if out and not out.closed:
+            out.close()
+            os.remove(tmp)
     return count, found, head, tail, done
+
+
+def init_worker(counter):
+    global DOWNLOADED
+    DOWNLOADED = counter
 
 
 def in_order(pool, jobs):
@@ -288,6 +389,11 @@ def in_order(pool, jobs):
     for job in itertools.islice(jobs, SEARCHERS * 3):
         queued.append(pool.submit(scan_part, job))
     while queued:
+        if not queued[0].done():
+            wait([queued[0]], timeout=2)
+            if not queued[0].done():
+                yield None  # still waiting for the next part: the caller shows that it is alive
+                continue
         result = queued.pop(0).result()
         for job in itertools.islice(jobs, 1):
             queued.append(pool.submit(scan_part, job))
@@ -302,26 +408,39 @@ def search(query, limit: int = 1):
     """
     needle = query if isinstance(query, Rule) else query.encode()
     edge, start, shown = edge_of(needle), time.time(), 0
-    count, found = find_all(PREFIX, needle, limit)
+    prefix = PREFIX
+    if UNTIL and not prefix and parts_total() and not part_file(0):
+        # nothing saved: a short word is usually in the first digits, so look at a small piece of part 0 before the big downloads
+        prefix = decompress(fetch_words(0, 0, PEEK_WORDS), PEEK_WORDS * 19)
+    count, found = find_all(prefix, needle, limit)
     found = [p + 1 for p in found]
-    PARTIAL.update(count=count, found=list(found), digits=len(PREFIX))
-    offset, tail = len(PREFIX), PREFIX[max(len(PREFIX) - edge, 0):]
+    PARTIAL.update(count=count, found=list(found), digits=len(prefix))
+    offset, tail = len(prefix), prefix[max(len(prefix) - edge, 0):]
     jobs, part_start = [], 0
     for i in range(parts_total()):
         size = part_info(i)[3]
         end = min(part_start + size, FIRST)
         if end > offset:
-            jobs.append((part_path(i) if USE_DISK else "", i, end - part_start, max(offset - part_start, 0), needle, limit,
-                         part_path(i) if SAVE else "", MIN_FREE))
+            jobs.append((USE_DISK, PARTS_DIR, i, end - part_start, max(offset - part_start, 0), needle, limit, SAVE, float("inf"), MIN_FREE))
         part_start += size
         if part_start >= FIRST:
             break
     if UNTIL and count >= UNTIL:
         jobs = []  # the saved digits already hold as many as asked for
     print(f"🔍 0/{len(jobs)} parts | {offset:,} digits | Found: {count:,} | 0.0 min", flush=True)  # the bar shows at once, the first part takes a while
-    pool = ProcessPoolExecutor(SEARCHERS)
+    global DOWNLOADED
+    DOWNLOADED = multiprocessing.Value("q", 0)
+    pool = ProcessPoolExecutor(SEARCHERS, initializer=init_worker, initargs=(DOWNLOADED,))
+    status = lambda i: print(f"🔍 {i}/{len(jobs)} parts | {offset:,} digits | Found: {count:,} | {(time.time() - start) / 60:.1f} min"
+                             f" | {DOWNLOADED.value // 10**6:,} MB downloaded", flush=True)
+    i = 0
     try:
-        for i, (n, inside, head, end, length) in enumerate(in_order(pool, jobs), 1):
+        for result in in_order(pool, jobs):
+            if result is None:
+                status(i)
+                continue
+            i += 1
+            n, inside, head, end, length = result
             # matches that cross from the previous parts into this one come first
             cross, crossing = find_all(tail + head, needle, limit, len(tail))
             found += [offset - len(tail) + p + 1 for p in crossing] + [offset + p + 1 for p in inside]
@@ -329,38 +448,54 @@ def search(query, limit: int = 1):
             count += cross + n
             offset += length
             PARTIAL.update(count=count, found=list(found), digits=offset)
+            if SAVE and BUDGET != float("inf"):
+                rebalance(PARTS_DIR, BUDGET)  # workers save in whatever order they finish; the budget is kept here, in order
             joined = tail + end
             tail = joined[max(len(joined) - edge, 0):]
             enough = UNTIL and count >= UNTIL
             if time.time() - shown >= 2 or i == len(jobs) or enough:
                 shown = time.time()
-                print(f"🔍 {i}/{len(jobs)} parts | {offset:,} digits | Found: {count:,} | {(shown - start) / 60:.1f} min", flush=True)
+                status(i)
             if enough:  # --until: that is as many as asked for, leave the rest of the parts alone
                 for child in multiprocessing.active_children():
                     child.kill()
                 break
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
+        if SAVE:
+            time.sleep(0.2)  # killed workers leave half-written files behind
+            for name in os.listdir(PARTS_DIR):
+                if name.endswith(".tmp"):
+                    try:
+                        os.remove(os.path.join(PARTS_DIR, name))
+                    except OSError:
+                        pass
     return count, found
 
 
 def digits_at(position: int, length: int) -> str:
     """Read `length` digits starting at `position` (1 = first after the point)."""
     out, offset = b"", 0
-    for i in itertools.count():  # stops once `length` digits are read
+    for i in range(parts_total()):
         size = part_info(i)[3]
         skip = position - 1 + len(out) - offset
         if skip < size:
             word, inner = divmod(skip, 19)
             wanted = min(length - len(out), size - skip)
             count = -(-(inner + wanted) // 19)
-            if os.path.exists(part_path(i)):
-                with open(part_path(i), "rb") as f:
-                    f.seek(word * 8)
-                    raw = f.read(count * 8)
+            saved = part_file(i)
+            if saved and saved[1]:
+                with open(saved[0], "rb") as f:
+                    f.seek(skip)
+                    out += f.read(wanted)
             else:
-                raw = fetch_words(i, word, count)
-            out += decompress(raw, count * 19)[inner:inner + wanted]
+                if saved:
+                    with open(saved[0], "rb") as f:
+                        f.seek(word * 8)
+                        raw = f.read(count * 8)
+                else:
+                    raw = fetch_words(i, word, count)
+                out += decompress(raw, count * 19)[inner:inner + wanted]
         offset += size
         if len(out) >= length:
             break
@@ -434,8 +569,8 @@ def compute(n: int) -> bytes:
     return str(q * 426880 * root // t)[:n + 1].encode()
 
 
-def compute_cached(n: int, folder: str) -> bytes:
-    """compute(), but saved in the parts folder: a request for the same or fewer digits is just read back."""
+def compute_cached(n: int, folder: str, save: bool = True) -> bytes:
+    """compute(), saved in the parts folder if `save`: a request for the same or fewer digits is just read back."""
     path = os.path.join(folder, "computed_pi.txt")
     if os.path.exists(path):
         with open(path, "rb") as f:
@@ -444,6 +579,8 @@ def compute_cached(n: int, folder: str) -> bytes:
             print("💾 Using saved digits, nothing to compute", flush=True)
             return cached
     digits = compute(n)
+    if not save:
+        return digits
     os.makedirs(folder, exist_ok=True)
     with open(path + ".tmp", "wb") as f:  # temp name, so a stopped run never leaves a half file
         f.write(digits)
@@ -547,18 +684,18 @@ def cached_measure(name, measure, max_age=3600):
     return value
 
 
-def auto(digits, seconds, allow, until=0):
-    """Search with the sources in `allow` (cache, disk, download, stream, compute), the fastest way.
+def auto(digits, seconds, allow, until=0, length=0):
+    """Search with the sources in `allow` (ready, compute), the fastest way.
     `digits`: search that many digits. `seconds`: search as many as fit in that many seconds in total,
     measuring included; the run is stopped at the end of them, whatever it is doing. Neither: what
     is already there (saved computed digits, parts on disk) with no further work.
     Returns the computed digits if they are what to search (else None, with PREFIX/FIRST/STREAM_PARTS set)."""
-    global FIRST, STREAM_PARTS, PREFIX, USE_DISK, SAVE
-    USE_DISK, SAVE = "disk" in allow, "download" in allow
-    cached = cached_digits() if "cache" in allow else 0
+    global FIRST, STREAM_PARTS, PREFIX, USE_DISK, SAVE, MORE
+    USE_DISK = "ready" in allow
+    cached = cached_digits() if USE_DISK else 0
     disk = disk_digits() if USE_DISK else 0
     have = max(cached, disk)  # digits that need no work at all
-    scan = bool(allow & {"stream", "download"})
+    scan = USE_DISK  # ready digits: the saved ones, and the rest fetched from the net (and saved if SAVE)
     path = os.path.join(PARTS_DIR, "computed_pi.txt")
     speed = decode = cpu = n0 = None
     by_scan = 0
@@ -596,8 +733,39 @@ def auto(digits, seconds, allow, until=0):
             return prepare(["compute", str(by_compute)])
         digits = None  # scan as far as the time reaches
         print(f"🤖 Searching as far as {seconds:g} s reach", flush=True)
-    elif until and scan:  # as far as it takes to find that many: all the parts, in order, stopping at the last needed
-        by_scan = 10**14
+    elif until:
+        # matches of a k-digit query come about every 10^k digits; 3x that holds `until` of them 95% of the time
+        need = min(3 * until * 10**length, 10**14) if length else 10**14
+        if need <= have:
+            print(f"🤖 Likely within the {have:,} saved digits, searching them first", flush=True)
+        compute_s = scan_s = float("inf")
+        if "compute" in allow and need <= MAX_COMPUTE and need > have:
+            cpu, n0 = cached_measure("compute", measure_compute)
+            compute_s = compute_seconds(need, cpu, n0)
+        if scan and need > have:
+            measured = cached_measure(f"scan{SEARCHERS}", measure_scan)
+            if measured is None:
+                scan = False
+            else:
+                speed, decode = measured
+                scan_s = have / 19 * 8 / decode + (need - have) / 19 * 8 / speed
+        if compute_s < scan_s:
+            MORE = USE_DISK
+            print(f"🤖 Computing {need:,} digits (about {compute_s / 60:.0f} min) is faster than scanning (about {scan_s / 60:.0f} min)", flush=True)
+            return prepare(["compute", str(need)])
+        if scan:  # all the parts, in order, stopping at the last needed
+            if need > have:
+                print(f"🤖 Scanning is fastest: about {scan_s / 60:.0f} min to {need:,} digits", flush=True)
+            by_scan = 10**14
+        elif need > have and "compute" in allow:  # computing is the only way further
+            n = min(need, MAX_COMPUTE)
+            cpu, n0 = cached_measure("compute", measure_compute)
+            print(f"🤖 Computing {n:,} digits, about {compute_seconds(n, cpu, n0) / 60:.0f} min", flush=True)
+            return prepare(["compute", str(n)])
+        else:
+            digits = have
+            if not digits:
+                sys.exit("❌ Nothing saved to search. Allow ready or compute.")
     elif digits is None:
         digits = have
         if not digits:
@@ -659,14 +827,14 @@ def prepare(args):
         sys.exit("Usage: python main.py [GB] [compute DIGITS] | real  (--help for options)")
     gigabytes = float(args[0]) if args else None
     if n is None:
-        if gigabytes is not None or not os.path.exists(part_path(0)):
+        if gigabytes is not None or not part_file(0):
             download(0.1 if gigabytes is None else gigabytes)
         return None
 
     print(f"🧮 Computing {n:,} digits...", flush=True)
     start = time.time()
     with ProcessPoolExecutor(1) as pool:  # its own process, so the download keeps running
-        job = pool.submit(compute_cached, n, PARTS_DIR)
+        job = pool.submit(compute_cached, n, PARTS_DIR, SAVE)
         if gigabytes is not None:
             download(gigabytes)
         computed = job.result()
@@ -674,8 +842,7 @@ def prepare(args):
     if gigabytes is None:
         return computed
 
-    with open(part_path(0), "rb") as f:
-        head = decompress(f.read(), part_info(0)[3])
+    head = digits_at(1, min(part_info(0)[3], 10_000_000)).encode()
     common = min(len(head), len(computed) - 1)
     if head[:common] != computed[1:common + 1]:  # parts start after the "3"
         sys.exit("❌ Computed and downloaded digits differ")
@@ -709,10 +876,20 @@ def run_query(query, computed, real: bool, show: int, context: int):
     limit = max(show, UNTIL, 1)
     PARTIAL.clear()
     PARTIAL["label"] = label
+    global PREFIX, STREAM_PARTS
     if computed:
         decimals = computed[1:]
         count, found = find_all(decimals, needle, limit)
         found = [p + 1 for p in found]
+        if MORE and UNTIL and count < UNTIL:  # the computed digits ran out: go on with the parts (downloaded as needed), after them
+            print(f"🤖 Only {count:,} in the {len(decimals):,} computed digits, going on with the parts", flush=True)
+            old = PREFIX, STREAM_PARTS
+            PREFIX, STREAM_PARTS, computed = decimals, parts_for_digits(10**14), None
+            try:
+                count, found = search(needle if rule else query, limit)
+            finally:
+                PREFIX, STREAM_PARTS = old
+            PARTIAL["digits"] = max(PARTIAL.get("digits", 0), len(decimals))
     else:
         count, found = search(needle if rule else query, limit)
     where = f" First at position {found[0]:,} after the decimal point." if found else ""
@@ -751,7 +928,7 @@ def run_query(query, computed, real: bool, show: int, context: int):
 
 
 def main():
-    global GRID, GRID_CONTEXT, FIRST, PARTS_DIR, SEARCHERS, DOWNLOADS, MIN_FREE, STREAM_PARTS, UNTIL
+    global GRID, GRID_CONTEXT, FIRST, PARTS_DIR, SEARCHERS, DOWNLOADS, MIN_FREE, STREAM_PARTS, UNTIL, SAVE, BUDGET
     parser = argparse.ArgumentParser(description="Search the digits of pi.")
     parser.add_argument("words", nargs="*", metavar="WORDS", help="GB to download, and/or: compute DIGITS; or: stream GB; or: real")
     parser.add_argument("--search", nargs="+", metavar="QUERY", help="search these and exit, without asking")
@@ -764,17 +941,21 @@ def main():
     parser.add_argument("--seconds", type=float, metavar="S", help="auto mode: as many digits as fit in S seconds")
     parser.add_argument("--grid", type=int, default=0, metavar="N", help="print hits as picture rows of N digits (for the web page)")
     parser.add_argument("--grid-context", type=int, default=3, metavar="ROWS", help="picture rows around a hit (default %(default)s)")
-    parser.add_argument("--allow", default="cache,disk,download,stream,compute", help="auto mode: sources it may use, from cache,disk,download,stream,compute")
+    parser.add_argument("--allow", default="ready,compute", help="auto mode: sources it may use, from ready,compute (ready = saved digits, then the rest fetched)")
     parser.add_argument("--first", type=int, metavar="N", help="search only the first N digits of the downloaded parts")
     parser.add_argument("--dir", default=PARTS_DIR, help="folder of the downloaded parts, e.g. on another drive")
     parser.add_argument("--workers", type=int, default=SEARCHERS, help="search processes, about 150 MB RAM each (default %(default)s)")
     parser.add_argument("--downloads", type=int, default=DOWNLOADS, help="parallel downloads (default %(default)s)")
+    parser.add_argument("--save", action="store_true", help="keep what is fetched or computed while searching, and reuse it next time")
+    parser.add_argument("--budget", type=float, metavar="GB", help="with --save: keep at most this many GB; when over it the most advanced parts are compressed, then dropped (default: use the drive until --keep-free is left)")
     parser.add_argument("--keep-free", type=float, default=MIN_FREE / 1024**3, metavar="GB", help="stop downloading below this free space (default %(default)s)")
     args = parser.parse_intermixed_args()
-    if min(args.workers, args.downloads) < 1 or min(args.show, args.context, args.keep_free) < 0:
+    if min(args.workers, args.downloads) < 1 or min(args.show, args.context, args.keep_free, args.budget or 0) < 0:
         parser.error("--workers and --downloads start at 1, the other numbers at 0")
     PARTS_DIR, SEARCHERS, DOWNLOADS = os.path.abspath(args.dir), args.workers, args.downloads
     MIN_FREE = args.keep_free * 1024**3
+    SAVE = args.save
+    BUDGET = args.budget * 1024**3 if args.budget is not None else float("inf")
     GRID, GRID_CONTEXT = max(args.grid, 0), max(args.grid_context, 0)
     if args.first is not None:
         if args.first < 1:
@@ -803,9 +984,12 @@ def main():
             parser.error("auto takes one of --digits N, --seconds S or --until N (at least 1)")
         UNTIL = args.until or 0
         allow = set(args.allow.split(","))
-        if not allow or allow - {"cache", "disk", "download", "stream", "compute"}:
-            parser.error("--allow takes cache, disk, download, stream, compute")
-        computed = auto(args.digits, args.seconds, allow, UNTIL)
+        if not allow or allow - {"ready", "compute"}:
+            parser.error("--allow takes ready, compute")
+        queries = [to_digits(q) or "" for q in args.search or []]
+        # rules have no fixed length: 0 means "unknown", search as far as there is
+        length = 0 if rules or not queries else max(map(len, queries))
+        computed = auto(args.digits, args.seconds, allow, UNTIL, length)
     elif not real:
         computed = prepare(args.words)
     if args.search or rules:

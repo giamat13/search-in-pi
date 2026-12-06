@@ -89,6 +89,7 @@
     <span class="pi" aria-hidden="true">π</span>
     <h1>חיפוש בפאי</h1>
     <div id="disk" aria-live="polite"></div>
+    <button type="button" id="gear" title="הגדרות כלליות" aria-expanded="false" style="min-height:0;padding:.2rem .6rem;background:#252c4d">⚙ הגדרות</button>
   </header>
 
   <form id="form" style="display:grid;gap:.7rem">
@@ -96,6 +97,15 @@
       <input id="search" name="search" dir="auto" autocomplete="off" placeholder="999999   או   שלום" aria-label="מה לחפש">
       <button id="run">חפש</button>
       <button type="button" id="stop" hidden>עצור</button>
+    </div>
+
+    <div id="general" hidden style="display:grid;gap:.5rem;border:1px solid var(--line);border-radius:6px;padding:.6rem">
+      <label class="check"><input type="checkbox" name="save"><span><b>לשמור אחרי החיפוש</b>מה שהורד או חושב נשמר, ובחיפוש הבא נבדק קודם מה שכבר שמור. מורד כספרות רגילות (מהיר לחיפוש)</span></label>
+      <label>כמה מקום לשמור<select id="spaceMode" name="space_mode">
+        <option value="limit">עד כמות קבועה</option>
+        <option value="fill">למלא את הדיסק</option></select></label>
+      <label id="budgetBox">מקום מוקצה (GB). אחרי שהוא מלא, החלקים המתקדמים נשמרים דחוסים<input type="number" name="budget" min="0" step="any" value="50"></label>
+      <label>להשאיר פנוי בדיסק (GB)<input type="number" name="keep_free" min="0" step="any" value="__FREE__"></label>
     </div>
 
     <label>איך לחפש<select id="binMode">
@@ -138,10 +148,7 @@
       <summary>איפה מותר לחפש</summary>
       <div>
         <div class="pills">
-          <label class="pill" title="ספרות שחושבו ונשמרו. הכי מהיר"><input type="checkbox" name="src_cache" data-src="cache" checked>מטמון</label>
-          <label class="pill" title="חלקים שכבר הורדו"><input type="checkbox" name="src_disk" data-src="disk" checked>דיסק</label>
-          <label class="pill" title="מוריד חלקים חדשים ושומר בדיסק"><input type="checkbox" name="src_download" data-src="download">הורדה</label>
-          <label class="pill" title="מוריד בלי לשמור"><input type="checkbox" name="src_stream" data-src="stream" checked>זרימה</label>
+          <label class="pill" title="ספרות שכבר שמורות אצלך, ואת השאר מוריד מהאינטרנט"><input type="checkbox" name="src_ready" data-src="ready" checked>ספרות מוכנות</label>
           <label class="pill" title="המחשב מחשב את הספרות"><input type="checkbox" name="src_compute" data-src="compute" checked>חישוב</label>
         </div>
         <div class="dim" id="limitHint">עד איפה לחפש: למלא בדיוק אחד</div>
@@ -163,7 +170,6 @@
         <label>תיקיית החלקים<input name="dir" dir="ltr" value="__DIR__"></label>
         <label>תהליכי חיפוש (כ-150MB לאחד)<input type="number" name="workers" min="1" value="__WORKERS__"></label>
         <label>הורדות במקביל<input type="number" name="downloads" min="1" value="__DOWNLOADS__"></label>
-        <label>להשאיר פנוי בדיסק (GB)<input type="number" name="keep_free" min="0" step="any" value="__FREE__"></label>
       </div>
     </details>
   </form>
@@ -364,6 +370,9 @@ for (const input of form.querySelectorAll("input[name], select[name]")) {
   if (saved !== null) box ? input.checked = saved === "1" : input.value = saved;
   input.addEventListener("change", () => localStorage.setItem("set." + input.name, box ? +input.checked : input.value));
 }
+const syncGeneral = () => { $("budgetBox").hidden = $("spaceMode").value === "fill"; };
+$("gear").onclick = () => { const open = $("general").hidden; $("general").hidden = !open; $("gear").setAttribute("aria-expanded", open); };
+$("spaceMode").addEventListener("change", syncGeneral); syncGeneral();
 form.addEventListener("change", event => { showSources(); if (event.target.name === "dir") showDisk(); });
 const limits = [...form.querySelectorAll("[data-limit]")];  // digits, seconds or matches: exactly one
 for (const box of limits) {
@@ -491,11 +500,12 @@ function showLine(line) {
     const [, icon, done, total] = m, now = Date.now();
     if (!phase || phase.key !== icon + total || +done < phase.done) phase = {key: icon + total, start: now, first: +done};
     phase.done = +done;
-    if (!budget) bar.value = done / total;  // with a time budget the bar is the clock instead
+    if (!budget) bar.value = +total ? done / total : 1;  // with a time budget the bar is the clock instead; 0 parts: the first look already found enough
     const left = Math.round((now - phase.start) / (done - phase.first) * (total - done) / 1000);
-    eta.textContent = `${icon === "🔍" ? "מחפש" : "מוריד"} · ${Math.floor(100 * done / total)}% (${done}/${total} חלקים)` +
+    eta.textContent = `${icon === "🔍" ? "מחפש" : "מוריד"} · ${+total ? Math.floor(100 * done / total) : 100}% (${done}/${total} חלקים)` +
       (!budget && +done > phase.first && +done < +total ? ` · נשארו בערך ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} דקות` : "");
     if (m = line.match(/Found: ([\d,]+)/)) eta.textContent += ` · נמצאו ${m[1]}`;
+    if (m = line.match(/([\d,]+) MB downloaded/)) eta.textContent += ` · ${m[1]} MB ירדו`;
     if (untilGoal && m) {  // time to the wanted number of matches: matches come about every perMatch digits, at the speed measured so far
       const scanned = +line.match(/\| ([\d,]+) digits/)[1].replaceAll(",", ""), found = +m[1].replaceAll(",", "");
       const speed = scanned / Math.max((now - runStart) / 1000, 0.5), secs = Math.max(untilGoal - found, 0) * perMatch / speed;
@@ -576,6 +586,7 @@ form.onsubmit = async event => {
     return;
   }
   $("limitHint").style.cssText = "";
+  if (settings.space_mode === "fill") delete settings.budget;  // no limit: fill the disk until keep_free is left
   if (!settings.real) {
     settings.auto = "on";
     settings.allow = [...form.querySelectorAll("[data-src]")].filter(box => box.checked).map(box => box.dataset.src).join(",");

@@ -20,9 +20,9 @@ process = None
 
 
 def disk_status(folder: str) -> dict:
-    digits = size = i = 0
-    while os.path.exists(path := os.path.join(folder, os.path.basename(main.part_path(i)))):
-        digits, size, i = digits + main.part_info(i)[3], size + os.path.getsize(path), i + 1
+    digits = size = 0
+    for i in range(main.parts_on_disk(folder)):
+        digits, size = digits + main.part_info(i)[3], size + os.path.getsize(main.part_file(i, folder)[0])
     free = shutil.disk_usage(folder if os.path.isdir(folder) else HERE).free
     return {"digits": digits, "gigabytes": round(size / 1e9, 1), "free": round(free / 1024**3)}
 
@@ -49,7 +49,7 @@ def build_args(s: dict) -> list:
         args.append("real")
     elif s.get("auto"):
         allow = [a for a in str(s.get("allow", "")).split(",") if a]
-        if not allow or set(allow) - {"cache", "disk", "download", "stream", "compute"}:
+        if not allow or set(allow) - {"ready", "compute"}:
             raise ValueError("Choose at least one place to search")
         args += ["auto", f"--allow={','.join(allow)}"]
         given = [(name, value) for name, kind in (("digits", int), ("seconds", float), ("until", int))
@@ -66,9 +66,11 @@ def build_args(s: dict) -> list:
             args.append(gb)
         if (digits := number("compute", int)) is not None:
             args += ["compute", digits]
-    for name, kind in (("grid", int), ("grid_context", int), ("first", int), ("show", int), ("context", int), ("workers", int), ("downloads", int), ("keep_free", float)):
+    for name, kind in (("grid", int), ("grid_context", int), ("first", int), ("show", int), ("context", int), ("workers", int), ("downloads", int), ("keep_free", float), ("budget", float)):
         if (value := number(name, kind)) is not None:
             args.append(f"--{name.replace('_', '-')}={value}")
+    if s.get("save"):
+        args.append("--save")
     if folder := str(s.get("dir", "")).strip():
         args.append(f"--dir={folder}")
     if bits := str(s.get("bw", "")).strip():

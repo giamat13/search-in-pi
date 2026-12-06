@@ -23,12 +23,43 @@ if __name__ == "__main__":
             assert main.search(q, 5) == (len(hits), hits[:5]), q
         assert main.digits_at(30, 40) == digits[29:69] and main.digits_at(95, 20) == digits[94:]
         assert main.parts_total() == 4
+        # the same parts as plain digits (.txt) read back the same, mixed with compressed ones
+        for i in (0, 1, 3):
+            _, first, words, n = main.part_info(i)
+            os.replace(main.part_path(i), main.part_path(i, ext="bin") + ".old")
+            open(main.part_path(i, ext="txt"), "w").write(digits[(i // 2) * 50 + first * 19:][:n])
+        for q in ["0", "11", "010", digits[30:60], digits[45:95], "7"]:
+            hits = [p + 1 for p in range(len(digits)) if digits.startswith(q, p)]
+            assert main.search(q, 5) == (len(hits), hits[:5]), q
+        assert main.digits_at(30, 40) == digits[29:69] and main.parts_on_disk() == 4
+        # compress: same digits back; rebalance squeezes the most advanced plain parts first
+        main.compress_part(3, d)
+        assert main.part_file(3) == (main.part_path(3), False) and main.digits_at(30, 40) == digits[29:69]
+        main.compress_part(0, d); main.compress_part(1, d)
+        assert main.search(digits[45:95], 5)[0] >= 1
+        plain = lambda: sorted(n for n in os.listdir(d) if n.endswith(".txt"))
+        os.replace(main.part_path(0), main.part_path(0) + ".x"); open(main.part_path(0, ext="txt"), "w").write(digits[:38])
+        assert plain() == ["part_000000.txt"]
+        main.rebalance(d, 10**9); assert plain() == ["part_000000.txt"]
+        main.rebalance(d, 0); assert plain() == [] and not any(n.startswith("part_") and n[-4:] in ".bin.txt" for n in os.listdir(d))
+        for i in (0, 1, 2, 3):  # the rest of the checks need all four parts, plain again
+            _, first, words, n = main.part_info(i)
+            open(main.part_path(i, ext="txt"), "w").write(digits[(i // 2) * 50 + first * 19:][:n])
+        main.rebalance(d, 38 + 38 + 12 + 12 - 1)
+        assert plain() == ["part_000000.txt", "part_000001.txt", "part_000002.txt"] and os.path.exists(main.part_path(3))
+        # budget: plain digits first, then compressed, then nothing
+        free = main.shutil.disk_usage(d).free
+        assert main.pick_format(0, d, float("inf"), 0) == "txt"
+        used = sum(e.stat().st_size for e in os.scandir(d) if e.is_file())
+        assert main.pick_format(0, d, used + 38, 0) == "txt" and main.pick_format(0, d, used + 37, 0) == "bin"
+        assert main.pick_format(0, d, used + 7, 0) is None and main.pick_format(0, d, float("inf"), free) is None
     pi = main.compute(1000)
     assert len(pi) == 1001 and pi.startswith(b"314159265358979") and pi[762:768] == b"999999"
     assert main.compute(761) == pi[:762]  # truncated, not rounded up before the six 9s
     assert main.to_digits("0042") == "0042" and main.to_digits("Abz") == "010226"
-    assert main.to_digits("שלום") == "21120613" and main.to_digits("a1") is None and main.to_digits("--x") is None
+    assert main.to_digits("שלום") == "21120613" and main.to_digits("a1") == "011" and main.to_digits("--x") is None
     assert web.build_args({"stream": "2", "search": "שלום"}) == ["stream", "2.0", "--search", "שלום"]
+    assert web.build_args({"auto": "on", "allow": "ready", "until": "3", "save": "on", "budget": "50"}) == ["auto", "--allow=ready", "--until=3", "--budget=50.0", "--save"]
     calls = []
     main.download = calls.append
     with tempfile.TemporaryDirectory() as d:
