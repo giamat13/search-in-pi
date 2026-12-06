@@ -26,6 +26,7 @@ import numpy as np
 import requests
 
 URL = "https://storage.googleapis.com/pi100t/Pi%20-%20Dec%20-%20Chudnovsky/Pi%20-%20Dec%20-%20Chudnovsky%20-%20{}.ycd"
+MAX_COMPUTE = 1_000_000_000
 FIRST = float("inf")  # --first: search only this many digits
 PARTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "parts")
 FILE_DIGITS = 100_000_000_000  # digits in each source file
@@ -299,6 +300,8 @@ def prepare(args):
     if "compute" in args:
         i = args.index("compute")
         n = int(args[i + 1])
+        if n > MAX_COMPUTE:  # digits and their intermediate numbers all live in RAM
+            sys.exit(f"❌ Computing is limited to {MAX_COMPUTE:,} digits (this PC's RAM). For more, use download or stream.")
         args = args[:i] + args[i + 2:]
     if len(args) > 1:
         sys.exit("Usage: python main.py [GB] [compute DIGITS] | real  (--help for options)")
