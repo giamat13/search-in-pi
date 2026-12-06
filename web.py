@@ -27,6 +27,17 @@ def disk_status(folder: str) -> dict:
     return {"digits": digits, "gigabytes": round(size / 1e9, 1), "free": round(free / 1024**3)}
 
 
+def digits(start: int, length: int) -> str:
+    """Digits of pi for the page background: from the saved computed digits if they reach, else from the parts."""
+    length = max(0, min(length, 300_000))
+    cache = os.path.join(main.PARTS_DIR, "computed_pi.txt")
+    if os.path.exists(cache) and os.path.getsize(cache) - 1 >= start - 1 + length:
+        with open(cache, "rb") as f:
+            f.seek(start)  # the file is "3" and then the decimals, so decimal k is at byte k
+            return f.read(length).decode()
+    return main.digits_at(start, length)
+
+
 def build_args(s: dict) -> list:
     """Turn the form into main.py arguments. Raises ValueError on bad input."""
     def number(name, kind):
@@ -87,8 +98,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if self.headers["Host"] not in HOSTS or url.path not in ("/", "/status"):
+        if self.headers["Host"] not in HOSTS or url.path not in ("/", "/status", "/digits"):
             return self.reply(404, "Not found")
+        if url.path == "/digits":
+            query = parse_qs(url.query)
+            try:
+                start, length = int(query["start"][0]), int(query["length"][0])
+            except (KeyError, ValueError):
+                return self.reply(400, "start and length are numbers")
+            return self.reply(200, digits(max(start, 1), length))
         if url.path == "/status":
             folder = parse_qs(url.query).get("dir", [main.PARTS_DIR])[0]
             return self.reply(200, json.dumps(disk_status(folder)), "application/json")

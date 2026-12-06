@@ -160,9 +160,11 @@ class Rule:
     WIDTH (longest possible match) and optionally check(text) -> bool.
     shortcut: a match cut by a part boundary may count twice if a shorter alternative also matches there."""
 
-    def __init__(self, path: str = None, pattern: str = None, width: int = None, name: str = None):
-        self.args = {"path": path and os.path.abspath(path), "pattern": pattern, "width": width, "name": name}
-        self.check = None
+    def __init__(self, path: str = None, pattern: str = None, width: int = None, name: str = None, bits: str = None):
+        self.args = {"path": path and os.path.abspath(path), "pattern": pattern, "width": width, "name": name, "bits": bits}
+        self.check, self.bits = None, bits
+        if bits:  # black and white: 0 matches digits 0-4, 1 matches 5-9; counted with numpy (a regex loop is far too slow when nearly every digit matches)
+            pattern, width = "".join("[0-4]" if bit == "0" else "[5-9]" for bit in bits), len(bits)
         if path:
             spec = importlib.util.spec_from_file_location("rule_file", self.args["path"])
             module = importlib.util.module_from_spec(spec)
@@ -182,6 +184,21 @@ class Rule:
     def find(self, data: bytes, limit: int, min_end: int = 0):
         """Like find_all. Matches ending before min_end were already counted with the previous part."""
         count, found = 0, []
+        if self.bits:
+            w, want, chunk = len(self.bits), np.array([b == "1" for b in self.bits]), 16_000_000
+            for s in range(0, len(data), chunk):
+                high = np.frombuffer(data, np.uint8, min(chunk + w - 1, len(data) - s), s) >= 53  # '5'
+                m = len(high) - w + 1
+                if m <= 0:
+                    break
+                ok = np.ones(m, bool)
+                for k in range(w):
+                    ok &= high[k:k + m] == want[k]
+                ok[:max(min_end - s - w + 1, 0)] = False  # ended before min_end: counted with the previous part
+                count += int(ok.sum())
+                if len(found) < limit:
+                    found += (np.flatnonzero(ok)[:limit - len(found)] + s).tolist()
+            return count, found
         for m in self.regex.finditer(data):
             text = m.group(1)
             if not text or m.start() + len(text) <= min_end or (self.check and not self.check(text.decode())):
@@ -258,6 +275,7 @@ def search(query, limit: int = 1):
         part_start += size
         if part_start >= FIRST:
             break
+    print(f"🔍 0/{len(jobs)} parts | {offset:,} digits | Found: {count:,} | 0.0 min", flush=True)  # the bar shows at once, the first part takes a while
     with ProcessPoolExecutor(SEARCHERS) as pool:
         for i, (n, inside, head, end, length) in enumerate(pool.map(scan_part, jobs), 1):
             # matches that cross from the previous parts into this one come first
@@ -401,11 +419,23 @@ def parts_for_digits(n: int) -> int:
     return count
 
 
-def measure_scan():
+def measure_scan(timeout: float = 60):
     """Returns (stream bytes/s, network plus decoding, with SEARCHERS parallel workers; local decode bytes/s)."""
-    start = time.time()
-    with ThreadPoolExecutor(SEARCHERS) as pool:  # stream mode downloads in parallel too
-        samples = list(pool.map(lambda i: fetch_words(i, 0, 100_000), range(SEARCHERS)))
+    start, got = time.time(), {}
+
+    def get(i):
+        try:
+            got[i] = fetch_words(i, 0, 100_000)
+        except Exception:
+            pass
+    threads = [threading.Thread(target=get, args=(i,), daemon=True) for i in range(SEARCHERS)]  # stream mode downloads in parallel too
+    for t in threads:
+        t.start()
+    for t in threads:  # a slow or dead network must not eat the time budget: give up after `timeout`
+        t.join(max(start + timeout - time.time(), 0))
+    samples = list(got.values())
+    if not samples:
+        return None
     net = sum(map(len, samples)) / (time.time() - start)
     start = time.time()
     find_all(decompress(samples[0], 100_000 * 19), b"0123456789")
@@ -468,7 +498,12 @@ def auto(digits, seconds, allow):
         arm_deadline(seconds)
         print("🤖 Measuring the network and this PC...", flush=True)
         if scan:
-            speed, decode = measure_scan()
+            measured = measure_scan(max(seconds * 0.2, 1))  # at most a fifth of the budget
+            if measured is None:
+                print("🤖 The network is too slow to use here; searching what is saved", flush=True)
+                scan = False
+            else:
+                speed, decode = measured
         if "compute" in allow:
             cpu, n0 = measure_compute()
         left = max(DEADLINE - time.time(), 0)
@@ -508,7 +543,11 @@ def auto(digits, seconds, allow):
             return None
         if scan and speed is None:
             print("🤖 Measuring the network and this PC...", flush=True)
-            speed, decode = measure_scan()
+            measured = measure_scan()
+            if measured is None:
+                scan = False
+            else:
+                speed, decode = measured
         if "compute" in allow and cpu is None and digits <= MAX_COMPUTE:
             cpu, n0 = measure_compute()
         stream_s = (digits - have) / 19 * 8 / speed if scan else float("inf")
@@ -609,6 +648,7 @@ def run_query(query, computed, real: bool, show: int, context: int):
         count, found = search(needle if rule else query, limit)
     where = f" First at position {found[0]:,} after the decimal point." if found else ""
     print(f"✅ Found {count:,} occurrence(s) of {label}.{where}")
+    print(f"📏 {len(decimals) if computed else PARTIAL.get('digits', 0)}", flush=True)  # how many digits were searched: the page shows only those
 
     def read(start, length):  # digits from RAM when possible
         if computed:
@@ -676,7 +716,7 @@ def main():
     try:
         rules = [Rule(path) for path in args.rule or []]
         if args.bw:
-            rules.append(Rule(pattern="".join("[0-4]" if bit == "0" else "[5-9]" for bit in args.bw), width=len(args.bw), name="black and white picture"))
+            rules.append(Rule(bits=args.bw, name="black and white picture"))
     except (OSError, AttributeError, SyntaxError, re.error, ValueError) as e:
         parser.error(f"bad rule file: {e!r}")
 

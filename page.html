@@ -5,132 +5,119 @@
 <title>חיפוש בפאי</title>
 <style>
   :root {
-    --paper:#eceff5; --card:#fff; --ink:#141a30; --dim:#5b6480; --line:#d3d8e6;
+    --wall:#0a0d1a; --ink:#e8ecfb; --dim:#8c97bd; --panel:#fff; --text:#141a30; --muted:#5b6480; --line:#d3d8e6;
     --cobalt:#2b3fe0; --cobalt-dark:#1d2bb0; --marker:#ffe14d; --danger:#c8372d;
     --mono:"Cascadia Mono",Consolas,"SF Mono",ui-monospace,monospace;
   }
   * { box-sizing:border-box }
   [hidden] { display:none !important }
-  body {
-    margin:0; font:16px/1.55 "Segoe UI Variable","Segoe UI",system-ui,sans-serif; color:var(--ink);
-    background-color:var(--paper);
-    /* graph paper: the same grid the picture search draws on */
-    background-image:linear-gradient(#dde2ee 1px,transparent 1px),linear-gradient(90deg,#dde2ee 1px,transparent 1px);
-    background-size:24px 24px;
-  }
-  main { max-width:860px; margin:auto; padding:1.5rem 1rem 4rem; display:grid; gap:1.1rem }
+  html, body { height:100%; margin:0; overflow:hidden; background:var(--wall); color:var(--text); font:15px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif }
 
-  header { display:flex; align-items:baseline; gap:.8rem; flex-wrap:wrap }
-  header .pi { font:700 2.6rem/1 Georgia,serif; color:var(--cobalt) }
-  h1 { margin:0; font-size:1.4rem; font-weight:700 }
-  #disk { margin-inline-start:auto; font-size:.85rem; color:var(--dim) }
+  #wall { position:fixed; inset:0; width:100%; height:100%; display:block; cursor:grab; touch-action:none }
+  #wall:active { cursor:grabbing }
+  #wall:focus-visible { outline:3px solid var(--marker); outline-offset:-3px }
+  #chip { position:fixed; left:14px; bottom:12px; max-width:calc(100% - 360px); display:flex; gap:.6rem; align-items:center; flex-wrap:wrap; color:var(--dim); font-size:.82rem; background:rgba(10,13,26,.72); padding:.3rem .7rem; border-radius:6px; direction:rtl }
+  #chip b { color:var(--ink); font-weight:600 }
+  #chip button { min-height:0; padding:.1rem .6rem; font-size:.8rem; background:#252c4d }
 
-  .panel { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:1.1rem 1.2rem; box-shadow:0 1px 0 var(--line) }
-  .dim { color:var(--dim); font-size:.9rem }
-  label { display:grid; gap:.3rem; font-size:.9rem; color:var(--dim) }
-  input, select {
-    width:100%; font:inherit; color:var(--ink); background:#fff; border:1px solid #b9c0d4; border-radius:6px;
-    padding:.5rem .7rem; min-height:2.5rem;
-  }
+  #side { position:fixed; top:12px; right:12px; bottom:12px; width:318px; display:flex; flex-direction:column; gap:.7rem; background:var(--panel); border-radius:8px; padding:.9rem; box-shadow:0 8px 30px rgba(0,0,0,.45); overflow-y:auto }
+  #side header { display:flex; align-items:baseline; gap:.5rem }
+  #side .pi { font:700 1.7rem/1 Georgia,serif; color:var(--cobalt) }
+  #side h1 { margin:0; font-size:1.05rem }
+  #disk { font-size:.72rem; color:var(--muted); margin-inline-start:auto; text-align:left }
+  .dim { color:var(--muted); font-size:.82rem }
+  label { display:grid; gap:.25rem; font-size:.82rem; color:var(--muted) }
+  input, select { width:100%; font:inherit; color:var(--text); background:#fff; border:1px solid #b9c0d4; border-radius:6px; padding:.4rem .6rem; min-height:2.2rem }
   input[type=number], input[type=time], input[type=date] { direction:ltr; text-align:right }
-  :is(input,select,button,summary,.tab,.drop):focus-visible { outline:3px solid var(--cobalt); outline-offset:2px }
-
-  /* the search box is the one big thing on the page */
-  .searchrow { display:flex; gap:.6rem }
-  #search { font:600 1.7rem/1.2 var(--mono); padding:.6rem .9rem; min-height:3.6rem; letter-spacing:.04em; border-width:2px; border-color:var(--ink) }
-  #search::placeholder { color:#a6adc2; font-weight:400 }
-  button { font:inherit; font-weight:700; border:0; border-radius:6px; padding:0 1.6rem; background:var(--cobalt); color:#fff; cursor:pointer; min-height:3.6rem }
+  :is(input,select,button,summary,.drop):focus-visible { outline:3px solid var(--cobalt); outline-offset:2px }
+  .searchrow { display:flex; gap:.4rem }
+  #search { font:600 1.2rem/1.2 var(--mono); min-height:2.7rem; border:2px solid var(--text); letter-spacing:.03em }
+  button { font:inherit; font-weight:700; border:0; border-radius:6px; padding:0 1rem; background:var(--cobalt); color:#fff; cursor:pointer; min-height:2.7rem }
   button:hover:not(:disabled) { background:var(--cobalt-dark) }
   button:disabled { opacity:.45; cursor:default }
   #stop { background:var(--danger) }
-
-  .tabs { display:flex; gap:.2rem; margin:1rem 0 0; border-bottom:2px solid var(--line) }
-  .tab { background:none; color:var(--dim); font-weight:600; min-height:0; padding:.5rem 1rem; border-radius:6px 6px 0 0; margin-bottom:-2px; border-bottom:2px solid transparent }
-  .tab:hover:not(:disabled) { background:#f1f3f9; color:var(--ink) }
-  .tab[aria-selected=true] { color:var(--cobalt); border-bottom-color:var(--cobalt) }
-  .tabpanel { padding-top:1rem; display:grid; gap:.8rem }
-  .row { display:grid; gap:.8rem; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)) }
-
-  .drop { display:grid; place-items:center; gap:.2rem; text-align:center; padding:1.4rem; border:2px dashed #aab2cb; border-radius:6px; cursor:pointer; color:var(--dim); background:#f7f8fc }
-  .drop:hover, .drop.over { border-color:var(--cobalt); background:#eef1ff; color:var(--ink) }
-  .drop input { position:absolute; opacity:0; width:1px; height:1px; min-height:0 }
-  .drop b { color:var(--ink) }
-  #imgPreview { image-rendering:pixelated; border:1px solid var(--ink); justify-self:start; max-width:100% }
-
-  .source { display:grid; gap:.9rem }
-  @media (max-width:560px) { .searchrow { flex-wrap:wrap } #search { font-size:1.35rem } }
-
-
-  .sources { border:0; padding:0; margin:0; display:grid; gap:.5rem; grid-template-columns:repeat(auto-fit,minmax(250px,1fr)) }
-  .sources legend, .pick legend { padding:0; margin-bottom:.5rem; font-weight:700 }
-  .check { display:flex; gap:.6rem; align-items:flex-start; padding:.6rem .8rem; border:1px solid var(--line); border-radius:6px; cursor:pointer; color:var(--dim) }
-  .check b { display:block; color:var(--ink) }
-  .check input { width:auto; min-height:0; margin-top:.3rem; accent-color:var(--cobalt) }
+  details { border-top:1px solid var(--line); padding-top:.5rem }
+  summary { cursor:pointer; font-weight:600; color:var(--text) }
+  details[open] > summary { margin-bottom:.6rem }
+  details > div { display:grid; gap:.6rem }
+  .check { display:flex; gap:.5rem; align-items:flex-start; padding:.4rem .55rem; border:1px solid var(--line); border-radius:6px; cursor:pointer; color:var(--muted); font-size:.82rem }
+  .check b { display:block; color:var(--text) }
+  .check input { width:auto; min-height:0; margin-top:.25rem; accent-color:var(--cobalt) }
   .check:has(input:checked) { border-color:var(--cobalt); background:#f0f2ff }
   .check:has(input:disabled) { opacity:.45; cursor:default }
-  .source.off .row, .source.off .dim.amount { opacity:.45 }
-  details.panel summary { cursor:pointer; color:var(--dim); font-weight:600 }
-  details[open] summary { margin-bottom:.9rem }
+  .pills { display:flex; flex-wrap:wrap; gap:.35rem }
+  .pill { display:inline-flex; flex-direction:row; align-items:center; gap:.35rem; padding:.3rem .75rem; border:1px solid #b9c0d4; border-radius:999px; cursor:pointer; color:var(--muted); font-size:.85rem; user-select:none }
+  .pill input { position:absolute; opacity:0; width:1px; height:1px; min-height:0 }
+  .pill:has(input:checked) { background:var(--cobalt); border-color:var(--cobalt); color:#fff }
+  .pill:has(input:checked)::before { content:"✓" }
+  .pill:has(input:disabled) { opacity:.4; cursor:default }
+  .pill:has(input:focus-visible) { outline:3px solid var(--cobalt); outline-offset:2px }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:.5rem }
+  #side form > .searchrow { position:sticky; top:-.9rem; z-index:1; background:var(--panel); padding:.9rem 0 .2rem; margin-top:-.9rem }
+  #side details > summary { list-style:none; display:flex; justify-content:space-between }
+  #side details > summary::after { content:"▾"; color:var(--muted) }
+  #side details[open] > summary::after { content:"▴" }
+  #side details > summary::-webkit-details-marker { display:none }
+  .drop { display:grid; gap:.2rem; text-align:center; padding:.8rem; border:2px dashed #aab2cb; border-radius:6px; cursor:pointer; color:var(--muted); background:#f7f8fc; font-size:.82rem }
+  .drop:hover, .drop.over { border-color:var(--cobalt); background:#eef1ff }
+  .drop input { position:absolute; opacity:0; width:1px; height:1px; min-height:0 }
+  #imgPreview { image-rendering:pixelated; border:1px solid var(--text); max-width:100% }
 
-  #status { display:grid; gap:.5rem }
-  progress { width:100%; height:.6rem; accent-color:var(--cobalt) }
-  #eta { font-variant-numeric:tabular-nums }
-
-  #results { display:grid; gap:1rem }
-  .result h2 { margin:0 0 .2rem; font-size:1rem; font-weight:600; color:var(--dim) }
-  .count { font:700 2.8rem/1.1 var(--mono); direction:ltr; text-align:right }
+  progress { width:100%; height:.5rem; accent-color:var(--cobalt) }
+  #eta { font-size:.82rem; font-variant-numeric:tabular-nums }
+  #results { display:grid; gap:.6rem }
+  .result { border:1px solid var(--line); border-radius:6px; padding:.6rem .7rem; display:grid; gap:.2rem }
+  .result h2 { margin:0; font-size:.82rem; font-weight:600; color:var(--muted); overflow-wrap:anywhere }
+  .count { font:700 1.9rem/1.1 var(--mono); direction:ltr; text-align:right }
   .digits { direction:ltr; unicode-bidi:isolate; font-family:var(--mono); overflow-wrap:anywhere }
-  .hit { display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap; direction:ltr; border-top:1px solid var(--line); padding:.5rem 0; font-family:var(--mono) }
-  mark { background:var(--marker); color:var(--ink); padding:.05rem .2rem; font-weight:700; box-shadow:0 0 0 1px #d8b900 }
-  .result canvas { max-width:100%; border:1px solid var(--ink); margin-top:.4rem }
-  pre { direction:ltr; text-align:left; margin:0; max-height:40vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:.8rem var(--mono) }
-  @media (prefers-reduced-motion:no-preference) { progress { transition:all .2s } }
+  .hit { display:flex; justify-content:space-between; gap:.6rem; direction:ltr; font:.8rem var(--mono); text-align:left; background:none; color:var(--text); border-top:1px solid var(--line); border-radius:0; min-height:0; padding:.35rem .1rem; font-weight:400 }
+  .hit:hover:not(:disabled) { background:#f0f2ff }
+  .hit .where { color:var(--muted) }
+  mark { background:var(--marker); color:var(--text); padding:0 .1rem; font-weight:700 }
+  .result canvas { max-width:100%; border:1px solid var(--text); cursor:pointer }
+  pre { direction:ltr; text-align:left; margin:0; max-height:30vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:.72rem var(--mono) }
+  @media (max-width:760px) {
+    #side { left:8px; right:8px; top:8px; bottom:auto; width:auto; max-height:62vh }
+    #chip { max-width:calc(100% - 16px); left:8px }
+  }
 </style>
-<main>
+<canvas id="wall" tabindex="0" aria-label="ספרות פאי על כל המסך. גרירה מזיזה, גלגלת משנה זום, חצים מזיזים"></canvas>
+<div id="chip" aria-live="polite"></div>
+
+<aside id="side">
   <header>
     <span class="pi" aria-hidden="true">π</span>
     <h1>חיפוש בפאי</h1>
     <div id="disk" aria-live="polite"></div>
   </header>
 
-  <form id="form" style="display:grid;gap:1.1rem">
-    <section class="panel" aria-label="מה לחפש">
-      <div class="searchrow">
-        <input id="search" name="search" dir="auto" autocomplete="off" placeholder="999999   או   שלום" aria-label="מה לחפש">
-        <button id="run">חפש</button>
-        <button type="button" id="stop" hidden>עצור</button>
-      </div>
+  <form id="form" style="display:grid;gap:.7rem">
+    <div class="searchrow">
+      <input id="search" name="search" dir="auto" autocomplete="off" placeholder="999999   או   שלום" aria-label="מה לחפש">
+      <button id="run">חפש</button>
+      <button type="button" id="stop" hidden>עצור</button>
+    </div>
 
-      <div class="tabs" role="tablist" aria-label="סוג החיפוש">
-        <button type="button" class="tab" role="tab" id="tab-text" aria-controls="pane-text" aria-selected="true">ספרות ומילים</button>
-        <button type="button" class="tab" role="tab" id="tab-date" aria-controls="pane-date" aria-selected="false">תאריך ושעה</button>
-        <button type="button" class="tab" role="tab" id="tab-file" aria-controls="pane-file" aria-selected="false">קובץ או תמונה</button>
-      </div>
+    <label>איך לחפש<select id="binMode">
+      <option value="numbers">רגיל (מספרים או אותיות)</option>
+      <option value="bw">בינארי בשחור לבן (0 = ספרה 0-4, 1 = ספרה 5-9)</option></select></label>
 
-      <div class="tabpanel" id="pane-text" role="tabpanel" aria-labelledby="tab-text">
-        <div class="dim">כותבים ספרות, או מילה בעברית או באנגלית. כל אות הופכת לשתי ספרות (A=01, א=01). אפשר כמה חיפושים עם רווח ביניהם.</div>
-      </div>
-
-      <div class="tabpanel" id="pane-date" role="tabpanel" aria-labelledby="tab-date" hidden>
-        <div class="row">
-          <label>תאריך<input type="date" id="pickDate"></label>
-          <label>איך לכתוב אותו<select id="dateFormat">
-            <option value="DDMMYYYY">יום חודש שנה (31122025)</option>
-            <option value="DDMMYY">יום חודש שנה קצרה (311225)</option>
-            <option value="YYYYMMDD">שנה חודש יום (20251231)</option>
-            <option value="MMDDYYYY">חודש יום שנה (12312025)</option></select></label>
-          <label>שעה<input type="time" id="pickTime" step="1"></label>
-        </div>
-        <div class="dim">הבחירה נוספת לתיבת החיפוש כספרות.</div>
-      </div>
-
-      <div class="tabpanel" id="pane-file" role="tabpanel" aria-labelledby="tab-file" hidden>
+    <details>
+      <summary>תאריך, שעה, קובץ ותמונה</summary>
+      <div>
+        <label>תאריך<input type="date" id="pickDate"></label>
+        <label>איך לכתוב אותו<select id="dateFormat">
+          <option value="DDMMYYYY">יום חודש שנה (31122025)</option>
+          <option value="DDMMYY">יום חודש שנה קצרה (311225)</option>
+          <option value="YYYYMMDD">שנה חודש יום (20251231)</option>
+          <option value="MMDDYYYY">חודש יום שנה (12312025)</option></select></label>
+        <label>שעה<input type="time" id="pickTime" step="1"></label>
         <label class="drop" id="drop">
-          <b>גרור לכאן קובץ, או לחץ לבחירה</b>
-          <span>תמונה: מחפשים אותה בפאי כתמונה. טקסט: כל המילים נכנסות. כל קובץ אחר: טביעת האצבע שלו.</span>
+          <b>גרור קובץ או לחץ</b>
+          <span>תמונה: נחפשת בפאי כתמונה. טקסט: כל המילים. אחר: טביעת אצבע.</span>
           <input type="file" id="pickFile">
         </label>
-        <div class="row" id="fileImage" hidden>
+        <div id="fileImage" hidden style="display:grid;gap:.6rem">
           <label>צבעים<select id="imgColors">
             <option value="bw">שחור לבן (0-4 שחור, 5-9 לבן)</option>
             <option value="1">9 צבעים (ספרה לפיקסל)</option>
@@ -138,65 +125,233 @@
             <option value="3">999 צבעים (3 ספרות)</option></select></label>
           <label>רוחב בפיקסלים<input type="number" id="imgWidth" min="1" max="64" value="4"></label>
         </div>
-        <div class="row" id="fileText" hidden>
-          <label>רווחים<select id="spaces">
-            <option value="keep">עם רווחים: כל מילה היא חיפוש נפרד</option>
-            <option value="remove">בלי רווחים: כל הקובץ ברצף אחד</option></select></label>
-        </div>
-        <div class="row" id="fileOther" hidden>
-          <label>כמה ספרות מטביעת האצבע<input type="number" id="printLength" min="1" max="77" placeholder="הכל"></label>
-        </div>
+        <label id="fileText" hidden>רווחים<select id="spaces">
+          <option value="keep">עם רווחים: כל מילה היא חיפוש</option>
+          <option value="remove">בלי רווחים: הכל ברצף אחד</option></select></label>
+        <label id="fileOther" hidden>כמה ספרות מטביעת האצבע<input type="number" id="printLength" min="1" max="77" placeholder="הכל"></label>
         <canvas id="imgPreview" hidden aria-label="התמונה כפי שתחופש"></canvas>
+        <div class="dim" id="pickNote" aria-live="polite"></div>
       </div>
-      <div class="dim" id="pickNote" aria-live="polite" style="margin-top:.6rem"></div>
-    </section>
+    </details>
 
-    <section class="panel source" id="sources" aria-label="איפה מותר לחפש">
-      <fieldset class="sources"><legend>איפה מותר לחפש</legend>
-        <label class="check"><input type="checkbox" name="src_cache" data-src="cache" checked><span><b>מטמון</b>ספרות שחושבו בעבר ונשמרו. הכי מהיר</span></label>
-        <label class="check"><input type="checkbox" name="src_disk" data-src="disk" checked><span><b>דיסק</b>חלקים שכבר הורדו</span></label>
-        <label class="check"><input type="checkbox" name="src_download" data-src="download"><span><b>הורדה</b>מוריד חלקים חדשים ושומר אותם בדיסק</span></label>
-        <label class="check"><input type="checkbox" name="src_stream" data-src="stream" checked><span><b>זרימה</b>מוריד חלקים בלי לשמור</span></label>
-        <label class="check"><input type="checkbox" name="src_compute" data-src="compute" checked><span><b>חישוב</b>המחשב מחשב את הספרות בעצמו</span></label>
-      </fieldset>
-      <div class="row">
-        <label>כמה ספרות לחפש<input type="number" name="digits" min="1" data-forget></label>
-        <label>או: כמה שניות בסך הכל<input type="number" name="seconds" min="1" step="any" data-forget></label>
+    <details id="sources">
+      <summary>איפה מותר לחפש</summary>
+      <div>
+        <div class="pills">
+          <label class="pill" title="ספרות שחושבו ונשמרו. הכי מהיר"><input type="checkbox" name="src_cache" data-src="cache" checked>מטמון</label>
+          <label class="pill" title="חלקים שכבר הורדו"><input type="checkbox" name="src_disk" data-src="disk" checked>דיסק</label>
+          <label class="pill" title="מוריד חלקים חדשים ושומר בדיסק"><input type="checkbox" name="src_download" data-src="download">הורדה</label>
+          <label class="pill" title="מוריד בלי לשמור"><input type="checkbox" name="src_stream" data-src="stream" checked>זרימה</label>
+          <label class="pill" title="המחשב מחשב את הספרות"><input type="checkbox" name="src_compute" data-src="compute" checked>חישוב</label>
+        </div>
+        <div class="two">
+          <label>כמה ספרות<input type="number" name="digits" min="1" data-forget></label>
+          <label>או שניות<input type="number" name="seconds" min="1" step="any" data-forget></label>
+        </div>
+        <div class="dim">השניות כוללות בדיקות וחיפוש, ובסופן הכול נעצר. ריק בשניהם: רק מה שכבר שמור.</div>
+        <label class="check" id="realbox"><input type="checkbox" name="real" id="real"><span><b>אמיתי ∞</b>בכל פאי כל רצף מופיע (השערה שלא הוכחה). מבטל את כל השאר</span></label>
       </div>
-      <div class="dim amount">שניות: הזמן כולל את הבדיקות והחיפוש. כשהוא נגמר הכול נעצר, והתוצאות הן עד אז. ריק בשניהם: רק מה שכבר שמור, בלי עבודה נוספת. מהמקורות המותרים נבחר המהיר ביותר, ואפשר לשלב אותם.</div>
-      <label class="check"><input type="checkbox" name="real" id="real"><span><b>אמיתי ∞</b>בכל פאי כל רצף מופיע אינסוף פעמים (השערה שעוד לא הוכחה). מבטל את כל השאר</span></label>
-    </section>
+    </details>
 
-    <details class="panel">
-      <summary>הגדרות מתקדמות</summary>
-      <div class="row">
+    <details>
+      <summary>מתקדם</summary>
+      <div>
         <label>כמה מיקומים להציג<input type="number" name="show" min="0" value="5"></label>
         <label>ספרות מסביב לכל תוצאה<input type="number" name="context" min="0" value="10"></label>
         <label>תיקיית החלקים<input name="dir" dir="ltr" value="__DIR__"></label>
-        <label>תהליכי חיפוש (כ-700MB זיכרון לאחד)<input type="number" name="workers" min="1" value="__WORKERS__"></label>
+        <label>תהליכי חיפוש (כ-700MB לאחד)<input type="number" name="workers" min="1" value="__WORKERS__"></label>
         <label>הורדות במקביל<input type="number" name="downloads" min="1" value="__DOWNLOADS__"></label>
         <label>להשאיר פנוי בדיסק (GB)<input type="number" name="keep_free" min="0" step="any" value="__FREE__"></label>
       </div>
     </details>
   </form>
 
-  <section class="panel" id="status" hidden>
+  <div id="status" hidden style="display:grid;gap:.3rem">
     <progress id="bar" max="1" aria-label="התקדמות"></progress>
     <div id="eta" aria-live="polite"></div>
-  </section>
-  <section id="results" aria-live="polite"></section>
-  <details class="panel" id="logbox" hidden><summary>יומן מלא</summary><pre id="log"></pre></details>
-</main>
+    <div id="left" class="dim"></div>
+  </div>
+  <div id="results" aria-live="polite"></div>
+  <details id="logbox" hidden><summary>יומן מלא</summary><pre id="log"></pre></details>
+</aside>
+
 <script>
 const $ = id => document.getElementById(id);
 const form = $("form"), bar = $("bar"), eta = $("eta"), results = $("results");
 const el = (tag, text = "", className = "") => Object.assign(document.createElement(tag), {textContent: text, className});
 const post = (url, body) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
 
+// ---- palettes: the number of a colour, for the picture search ----
+const BASIC = [[0,0,0],[255,255,255],[230,30,30],[30,180,30],[40,60,230],[250,220,30],[30,210,220],[220,40,200],[128,128,128]];
+function hslToRgb(h, s, l) {
+  const f = n => { const k = (n + h * 12) % 12, a = s * Math.min(l, 1 - l); return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
+  return [f(0), f(8), f(4)].map(v => Math.round(v * 255));
+}
+// digits per pixel: 1 = numbers 1-9, 2 = 01-99 (11 hues x 9 lightnesses, the first hue is grey), 3 = 000-999 (the digits are the R, G, B levels)
+function colorOf(d, n, bw) {
+  if (bw) return n <= 4 ? [0, 0, 0] : [255, 255, 255];
+  if (d === 3) return [Math.floor(n / 100) % 10, Math.floor(n / 10) % 10, n % 10].map(v => Math.round(v * 255 / 9));
+  if (d === 1) return n >= 1 && n <= 9 ? BASIC[n - 1] : null;
+  if (n < 1 || n > 99) return null;
+  const hue = Math.floor((n - 1) / 9), l = ((n - 1) % 9 + 1) / 10;
+  return hue === 0 ? Array(3).fill(Math.round(l * 255)) : hslToRgb((hue - 1) * 36 / 360, 1, l);
+}
+
+// ---- the wall: pi on the whole screen ----
+const canvas = $("wall"), ctx = canvas.getContext("2d");
+const MONO = getComputedStyle(document.documentElement).getPropertyValue("--mono");
+const DIGIT_COLORS = Array.from({length: 10}, (_, d) => `hsl(${d * 36} 70% 58%)`);
+const wall = {start: 1, cell: 22, digits: "", cols: 1, rows: 1, highlight: null, stage: null, token: 0, message: "",
+  patterns: [], limit: 0, kind: "numbers", unit: 1, parity: 0, d: 1, alphabet: ""};
+
+// what to show is set by what is searched (digits: numbers; letters: letters; a picture: its colours or black and white).
+// The zoom only changes the size. unit = how many digits make one cell.
+function wallMode() { return wall.kind; }
+const MODE_NAMES = {numbers: "מספרים", colors: "צבעים", bw: "שחור לבן", letters: "אותיות"};
+function setKind(query) {
+  const hebrew = /[א-ת]/.test(query);
+  if (image && (image.bw ? query.trim() === "" : query.trim() === image.digits)) {
+    wall.kind = image.bw ? "bw" : "colors"; wall.d = image.d; wall.unit = image.bw ? 1 : image.d;
+  } else if (/[A-Za-zא-ת]/.test(query)) {
+    wall.kind = "letters"; wall.unit = 2;
+    wall.alphabet = hebrew ? "אבגדהוזחטיכלמנסעפצקרשת" : "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  } else { wall.kind = "numbers"; wall.unit = 1; }
+  wall.parity = 0; wall.stage = null; wall.highlight = null;
+  wall.patterns = wall.kind === "bw" || wall.kind === "colors" ? [wall.kind === "bw" ? bitsPattern(image.digits) : image.digits] : query.split(/\s+/).filter(Boolean).map(queryDigits);
+}
+// the digits a word stands for (A = 01, א = 01; digits stay), like the server does
+function queryDigits(word) {
+  const HEB = "אבגדהוזחטיכלמנסעפצקרשת", FIN = {"ך": "כ", "ם": "מ", "ן": "נ", "ף": "פ", "ץ": "צ"};
+  return [...word.toUpperCase()].map(c => {
+    c = FIN[c] || c;
+    if (c >= "A" && c <= "Z") return String(c.charCodeAt(0) - 64).padStart(2, "0");
+    return HEB.includes(c) ? String(HEB.indexOf(c) + 1).padStart(2, "0") : c;
+  }).join("");
+}
+const bitsPattern = bits => [...bits].map(b => b === "0" ? "[0-4]" : "[5-9]").join("");
+
+function layout() {
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(innerWidth * ratio); canvas.height = Math.round(innerHeight * ratio);
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  wall.cols = Math.max(1, Math.floor(innerWidth / wall.cell));
+  wall.rows = Math.max(1, Math.floor(innerHeight / wall.cell));
+}
+let fetching = false, again = false;
+async function load() {
+  if (fetching) { again = true; return; }
+  fetching = true;
+  do {
+    again = false;
+    layout();
+    const u = wall.unit, size = wall.cols * wall.rows * u;
+    // only digits that were searched: nothing before the first search, nothing past the searched range
+    if (wall.start + u > wall.limit) wall.start = Math.max(1, wall.limit - size + 1);
+    if ((wall.start - wall.parity) % u) wall.start = Math.max(1, wall.start - ((wall.start - wall.parity) % u + u) % u);  // cells begin at the match
+    const token = ++wall.token, start = wall.start, length = Math.min(size, wall.limit - start + 1);
+    try {
+      const text = length > 0 ? await (await fetch(`/digits?start=${start}&length=${length}`)).text() : "";
+      if (token === wall.token && start === wall.start) {
+        wall.digits = /^\d*$/.test(text) ? text : "";
+        wall.message = wall.digits ? "" : "הקיר מראה רק את מה שחיפשת. חפש משהו.";
+      }
+    } catch { wall.digits = ""; wall.message = "אין חיבור לשרת"; }
+    draw();
+  } while (again);
+  fetching = false;
+}
+function draw() {
+  const {cell, cols, rows, digits, start, highlight, stage} = wall, mode = wallMode();
+  ctx.fillStyle = "#0a0d1a"; ctx.fillRect(0, 0, innerWidth, innerHeight);
+  const offsetX = (innerWidth - cols * cell) / 2, offsetY = (innerHeight - rows * cell) / 2;
+  if (mode === "numbers" || mode === "letters") {
+    ctx.font = `${Math.round(cell * 0.62)}px ${MONO}`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  }
+  const u = wall.unit, marks = new Uint8Array(digits.length);  // every digit that belongs to something searched
+  for (const source of wall.patterns) {
+    if (!source) continue;
+    const found = new RegExp("(?=(" + source + "))", "g");
+    for (let m; (m = found.exec(digits));) { marks.fill(1, m.index, m.index + m[1].length); found.lastIndex = m.index + 1; }
+  }
+  for (let c = 0; c * u + u <= digits.length; c++) {
+    const x = offsetX + (c % cols) * cell, y = offsetY + Math.floor(c / cols) * cell, text = digits.slice(c * u, c * u + u);
+    const from = start + c * u, marked = marks.subarray(c * u, c * u + u).includes(1) ||
+      (highlight && from < highlight.from + highlight.len && from + u > highlight.from);
+    if (marked) { ctx.fillStyle = "#ffe14d"; ctx.fillRect(x, y, cell, cell); }
+    if (mode === "numbers" || mode === "letters") {
+      const n = +text, shown = mode === "numbers" ? text : (n >= 1 && n <= wall.alphabet.length ? wall.alphabet[n - 1] : "·");
+      ctx.fillStyle = marked ? "#141a30" : "#6f7cab"; ctx.fillText(shown, x + cell / 2, y + cell / 2 + 1);
+    } else if (!marked) {
+      const color = colorOf(wall.d, +text, mode === "bw");
+      ctx.fillStyle = color ? `rgb(${color})` : "#222"; ctx.fillRect(x, y, cell, cell);
+    }
+  }
+  if (stage) drawStage(stage);
+  const where = stage ? `מקום ${stage.position.toLocaleString()}` : `מקום ${start.toLocaleString()}`;
+  $("chip").replaceChildren(
+    ...(wall.message ? [el("span", wall.message)] : []),
+    el("b", MODE_NAMES[mode]), el("span", where), el("span", "גלגלת: זום · גרירה: הזזה · חצים: ספרה או שורה"),
+    ...(stage || highlight ? [Object.assign(el("button", "נקה סימון"), {type: "button", onclick: clearFocus})] : []));
+}
+// a picture hit: the picture and the pi around it, big, in the middle of the dimmed wall
+function drawStage(stage) {
+  const {d, bw, N, above, digits} = stage, w = N / d, rows = Math.ceil(digits.length / N);
+  const scale = Math.max(3, Math.min(Math.floor((innerWidth - 380) * 0.8 / w), Math.floor(innerHeight * 0.8 / rows), 60));
+  const width = w * scale, height = rows * scale, x0 = Math.round((innerWidth - 340 - width) / 2), y0 = Math.round((innerHeight - height) / 2);
+  ctx.fillStyle = "rgba(10,13,26,.82)"; ctx.fillRect(0, 0, innerWidth, innerHeight);
+  ctx.fillStyle = "#222"; ctx.fillRect(x0, y0, width, height);
+  for (let i = 0; i + d <= digits.length; i += d) {
+    const color = colorOf(d, +digits.slice(i, i + d), bw);
+    if (!color) continue;
+    const px = i / d;
+    ctx.fillStyle = `rgb(${color})`; ctx.fillRect(x0 + (px % w) * scale, y0 + Math.floor(px / w) * scale, scale, scale);
+  }
+  ctx.strokeStyle = "#ff3df0"; ctx.lineWidth = 3;
+  ctx.strokeRect(x0 - 1, y0 + above * scale - 1, width + 2, stage.H * scale + 2);  // the searched picture; the rest is pi around it
+}
+function clearFocus() { wall.stage = null; wall.highlight = null; draw(); }
+function goTo(position, length) {  // a digit hit: pi around it, the hit marked, in the middle
+  wall.stage = null;
+  if (wall.kind === "numbers" && wall.cell < 14) wall.cell = 22;
+  layout();
+  wall.parity = position % wall.unit;
+  wall.start = Math.max(1, position - (Math.floor(wall.rows / 2) * wall.cols + Math.floor(wall.cols / 2)) * wall.unit);
+  wall.highlight = {from: position, len: Math.max(length, 1)};
+  load();
+}
+function move(cells) { wall.start = Math.max(1, wall.start + cells * wall.unit); wall.stage = null; load(); }
+function zoom(factor) {
+  const u = wall.unit, center = wall.start + (Math.floor(wall.rows / 2) * wall.cols + Math.floor(wall.cols / 2)) * u;
+  wall.cell = Math.min(Math.max(wall.cell * factor, 3), 48);
+  layout();
+  wall.start = Math.max(1, center - (Math.floor(wall.rows / 2) * wall.cols + Math.floor(wall.cols / 2)) * u);
+  load();
+}
+let drag = null;
+canvas.addEventListener("pointerdown", e => { canvas.setPointerCapture(e.pointerId); drag = {x: e.clientX, y: e.clientY, start: wall.start, moved: false}; });
+canvas.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const dc = Math.round((e.clientX - drag.x) / wall.cell), dr = Math.round((e.clientY - drag.y) / wall.cell);
+  if (dc || dr) drag.moved = true;
+  const start = Math.max(1, drag.start - (dr * wall.cols + dc) * wall.unit);
+  if (start !== wall.start) { wall.start = start; wall.stage = null; load(); }
+});
+canvas.addEventListener("pointerup", () => { if (drag && !drag.moved && wall.stage) clearFocus(); drag = null; });
+canvas.addEventListener("wheel", e => { e.preventDefault(); zoom(e.deltaY > 0 ? 0.9 : 1.1); }, {passive: false});
+canvas.addEventListener("keydown", e => {
+  const step = {ArrowRight: -1, ArrowLeft: 1, ArrowUp: -wall.cols, ArrowDown: wall.cols, PageUp: -wall.cols * wall.rows, PageDown: wall.cols * wall.rows}[e.key];
+  if (step) { e.preventDefault(); move(step); }
+  else if (e.key === "Home") { e.preventDefault(); wall.start = 1; load(); }
+  else if (e.key === "+" || e.key === "=") zoom(1.2);
+  else if (e.key === "-") zoom(1 / 1.2);
+  else if (e.key === "Escape") clearFocus();
+});
+addEventListener("resize", () => load());
+
+// ---- the search bar ----
 function showSources() {  // "real" needs nothing else, so it switches the rest off
   const off = $("real").checked;
   for (const input of $("sources").querySelectorAll("input:not(#real)")) input.disabled = off;
-  $("sources").classList.toggle("off", off);
 }
 
 // remember the settings in this browser (the pickers have no name and are not remembered)
@@ -211,24 +366,6 @@ form.addEventListener("change", event => { showSources(); if (event.target.name 
 for (const [one, other] of [["digits", "seconds"], ["seconds", "digits"]]) {  // a number of digits or a time, not both
   form.elements[one].addEventListener("input", () => { if (form.elements[one].value) form.elements[other].value = ""; });
 }
-
-// tabs: one kind of input at a time
-const tabs = [...document.querySelectorAll(".tab")];
-function selectTab(tab) {
-  for (const t of tabs) {
-    t.setAttribute("aria-selected", t === tab);
-    $(t.getAttribute("aria-controls")).hidden = t !== tab;
-  }
-}
-tabs.forEach((tab, i) => {
-  tab.onclick = () => selectTab(tab);
-  tab.onkeydown = event => {  // arrows move between tabs (right arrow goes to the previous one in a right-to-left page)
-    const step = {ArrowLeft: 1, ArrowRight: -1}[event.key];
-    if (!step) return;
-    const next = tabs[(i + step + tabs.length) % tabs.length];
-    selectTab(next); next.focus();
-  };
-});
 
 // date, time and file pickers: each adds digits to the search box
 const addToSearch = (digits, note) => {
@@ -246,7 +383,6 @@ $("pickTime").onchange = event => {
   const digits = event.target.value.replaceAll(":", "");
   if (digits) addToSearch(digits, `שעה ${event.target.value} נוספה כ-${digits}`);
 };
-
 const showFileOptions = kind => {  // image, text or other: only the options that matter for it
   $("fileImage").hidden = kind !== "image"; $("fileText").hidden = kind !== "text"; $("fileOther").hidden = kind !== "other";
   if (kind !== "image") $("imgPreview").hidden = true;
@@ -283,28 +419,14 @@ for (const type of ["dragleave", "drop"]) $("drop").addEventListener(type, () =>
 $("drop").addEventListener("drop", e => { e.preventDefault(); if (e.dataTransfer.files[0]) readFile(e.dataTransfer.files[0]); });
 
 // ---- picture search: every pixel becomes the number of its nearest palette colour ----
-const BASIC = [[0,0,0],[255,255,255],[230,30,30],[30,180,30],[40,60,230],[250,220,30],[30,210,220],[220,40,200],[128,128,128]];
-function hslToRgb(h, s, l) {
-  const f = n => { const k = (n + h * 12) % 12, a = s * Math.min(l, 1 - l); return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
-  return [f(0), f(8), f(4)].map(v => Math.round(v * 255));
-}
-// digits per pixel: 1 = numbers 1-9, 2 = 01-99 (11 hues x 9 lightnesses, the first hue is grey), 3 = 000-999 (the digits are the R, G, B levels)
-function colorOf(d, n, bw) {
-  if (bw) return n <= 4 ? [0, 0, 0] : [255, 255, 255];
-  if (d === 3) return [Math.floor(n / 100) % 10, Math.floor(n / 10) % 10, n % 10].map(v => Math.round(v * 255 / 9));
-  if (d === 1) return n >= 1 && n <= 9 ? BASIC[n - 1] : null;
-  if (n < 1 || n > 99) return null;
-  const hue = Math.floor((n - 1) / 9), l = ((n - 1) % 9 + 1) / 10;
-  return hue === 0 ? Array(3).fill(Math.round(l * 255)) : hslToRgb((hue - 1) * 36 / 360, 1, l);
-}
 let image = null, imageFile = null;  // what was searched: {digits, d, W, H, bw}
 async function runImage() {
   const bw = $("imgColors").value === "bw", d = bw ? 1 : +$("imgColors").value, W = Math.min(Math.max(+$("imgWidth").value || 4, 1), 64);
   const bitmap = await createImageBitmap(imageFile);
   const H = Math.min(Math.max(Math.round(W * bitmap.height / bitmap.width), 1), 64);
-  const canvas = Object.assign(document.createElement("canvas"), {width: W, height: H}), ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H); ctx.drawImage(bitmap, 0, 0, W, H);
-  const pixels = ctx.getImageData(0, 0, W, H).data;
+  const scratch = Object.assign(document.createElement("canvas"), {width: W, height: H}), sctx = scratch.getContext("2d");
+  sctx.fillStyle = "#fff"; sctx.fillRect(0, 0, W, H); sctx.drawImage(bitmap, 0, 0, W, H);
+  const pixels = sctx.getImageData(0, 0, W, H).data;
   // black and white: the picture is a pattern, 0 = any digit 0-4 and 1 = any digit 5-9
   const numbers = bw ? [0, 1] : [...Array(10 ** d).keys()].filter(n => colorOf(d, n));
   const colors = bw ? [[0, 0, 0], [255, 255, 255]] : numbers.map(n => colorOf(d, n));
@@ -320,7 +442,7 @@ async function runImage() {
     digits += String(numbers[best]).padStart(d, "0");
     out.fillStyle = `rgb(${colors[best]})`; out.fillRect(i % W, Math.floor(i / W), 1, 1);
   }
-  preview.style.width = Math.max(W * 12, 48) + "px"; preview.hidden = false;
+  preview.style.width = Math.max(W * 10, 40) + "px"; preview.hidden = false;
   image = {digits, d, W, H, bw};
   $("search").value = bw ? "" : digits;  // a black and white picture is not a digit search: it is sent as a pattern
   const expected = (1e14 / (bw ? 2 : 10) ** digits.length).toExponential(1);
@@ -328,22 +450,24 @@ async function runImage() {
     ((bw ? digits.length > 46 : digits.length > 14) ? " (כנראה לא יימצא; נסה פחות פיקסלים או פחות צבעים)" : "");
 }
 $("imgColors").onchange = $("imgWidth").onchange = () => { if (imageFile) runImage(); };
-function drawHit(position, rowDigits, above, digits) {
+
+// a picture hit: a small thumbnail in the list; clicking it shows it big on the wall
+function addImageHit(position, N, above, digits) {
   if (!image) return;
-  const {d, H, bw} = image, rows = Math.ceil(digits.length / rowDigits), w = rowDigits / d, scale = Math.max(4, Math.floor(320 / w));
-  const canvas = Object.assign(document.createElement("canvas"), {width: w * scale, height: rows * scale});
-  const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#222"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const {d, W, H, bw} = image, rows = Math.ceil(digits.length / N), scale = Math.max(2, Math.floor(120 / W));
+  const thumb = Object.assign(document.createElement("canvas"), {width: W * scale, height: rows * scale}), tctx = thumb.getContext("2d");
+  tctx.fillStyle = "#222"; tctx.fillRect(0, 0, thumb.width, thumb.height);
   for (let i = 0; i + d <= digits.length; i += d) {
     const color = colorOf(d, +digits.slice(i, i + d), bw);
     if (!color) continue;
     const px = i / d;
-    ctx.fillStyle = `rgb(${color})`; ctx.fillRect((px % w) * scale, Math.floor(px / w) * scale, scale, scale);
+    tctx.fillStyle = `rgb(${color})`; tctx.fillRect((px % W) * scale, Math.floor(px / W) * scale, scale, scale);
   }
-  ctx.strokeStyle = "#f0f"; ctx.lineWidth = 2;
-  ctx.strokeRect(1, above * scale + 1, w * scale - 2, H * scale - 2);  // the searched picture; the rest is pi around it
-  const card = el("article", "", "panel result");
-  card.append(el("div", "מקום #" + position.toLocaleString(), "dim"), canvas);
+  tctx.strokeStyle = "#f0f"; tctx.lineWidth = 2; tctx.strokeRect(1, above * scale + 1, W * scale - 2, H * scale - 2);
+  const stage = {position, N, above, digits, d, bw, H};
+  thumb.onclick = () => { wall.highlight = null; wall.stage = stage; draw(); };
+  const card = el("article", "", "result");
+  card.append(el("div", "מקום #" + position.toLocaleString(), "dim"), thumb);
   results.append(card);
 }
 
@@ -351,24 +475,25 @@ async function showDisk() {
   try {
     const s = await (await fetch("/status?dir=" + encodeURIComponent(form.elements.dir.value))).json();
     const n = text => "⁦" + text + "⁩";  // keep each number and its unit together in right-to-left text
-    $("disk").textContent = `בדיסק: ${n(s.digits.toLocaleString())} ספרות, ${n(s.gigabytes + " GB")} · פנוי: ${n(s.free + " GB")}`;
+    $("disk").textContent = `בדיסק ${n(s.digits.toLocaleString())} ספרות · ${n(s.gigabytes + " GB")} · פנוי ${n(s.free + " GB")}`;
   } catch { $("disk").textContent = ""; }
 }
 
-let phase = null, card = null, calc = null;  // progress run the estimate is based on; result being filled
+let phase = null, card = null, calc = null, budget = 0;  // progress run the estimate is based on; result being filled
 function showLine(line) {
   let m;
   if (m = line.match(/^(\S+)\s+(\d+)\/(\d+) parts/u)) {
     const [, icon, done, total] = m, now = Date.now();
     if (!phase || phase.key !== icon + total || +done < phase.done) phase = {key: icon + total, start: now, first: +done};
     phase.done = +done;
-    bar.value = done / total;
+    if (!budget) bar.value = done / total;  // with a time budget the bar is the clock instead
     const left = Math.round((now - phase.start) / (done - phase.first) * (total - done) / 1000);
     eta.textContent = `${icon === "🔍" ? "מחפש" : "מוריד"} · ${Math.floor(100 * done / total)}% (${done}/${total} חלקים)` +
-      (+done > phase.first && +done < +total ? ` · נשארו בערך ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} דקות` : "");
+      (!budget && +done > phase.first && +done < +total ? ` · נשארו בערך ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} דקות` : "");
     if (m = line.match(/Found: ([\d,]+)/)) eta.textContent += ` · נמצאו ${m[1]}`;
     return;
   }
+  if (m = line.match(/^📏 (\d+)$/)) { wall.limit = Math.max(wall.limit, +m[1]); return; }
   if (m = line.match(/^🧮 ([\d.]+)%/)) {
     const now = Date.now(), pct = +m[1];
     if (!calc || pct < calc.pct) calc = {start: now, first: pct};
@@ -381,38 +506,54 @@ function showLine(line) {
   }
   if (m = line.match(/^⏱ ([\d.]+) (\d+)$/)) {
     const searched = +m[2];
+    wall.limit = Math.max(wall.limit, searched);
     results.append(el("div", searched
       ? `הזמן נגמר אחרי ${m[1]} שניות. נסרקו ${searched.toLocaleString()} ספרות, והתוצאות הן עד כאן.`
-      : `הזמן נגמר אחרי ${m[1]} שניות לפני שהסתיים שלב ראשון. נסה יותר שניות.`, "panel dim"));
+      : `הזמן נגמר אחרי ${m[1]} שניות לפני שהסתיים שלב ראשון. נסה יותר שניות.`, "result dim"));
     return;
   }
-  if (m = line.match(/^🖼 (\d+) (\d+) (\d+) (\d+)$/)) return drawHit(+m[1], +m[2], +m[3], m[4]);
+  if (m = line.match(/^🖼 (\d+) (\d+) (\d+) (\d+)$/)) return addImageHit(+m[1], +m[2], +m[3], m[4]);
   $("log").append(line + "\n");
   if (m = line.match(/^✅ Found ([\d,]+) occurrence\(s\) of (.+?)\./)) {
-    card = el("article", "", "panel result");
+    card = el("article", "", "result");
+    card.dataset.length = /^\d+$/.test(m[2]) ? m[2].length : 1;
     const title = el("h2", "מופעים של ");
     title.append(el("span", m[2], "digits"));
     card.append(title, el("div", m[1], "count"));
     if (m[1] === "0") card.append(el("div", "לא נמצא בטווח הזה. נסה רצף קצר יותר או יותר ספרות.", "dim"));
     results.append(card);
   } else if (card && (m = line.match(/📍 ([\d,]+)(?:: (.*))?/))) {
-    const row = el("div", "", "hit"), around = el("span", "", "digits");
+    const position = +m[1].replaceAll(",", ""), row = el("button", "", "hit"), around = el("span", "", "digits");
+    row.type = "button";
+    let length = +card.dataset.length;
     // [digits] marks the match; built from text nodes, never from HTML
-    (m[2] || "").split(/\[([^\]]+)\]/).forEach((piece, i) => around.append(i % 2 ? el("mark", piece) : piece));
-    row.append(el("span", "#" + m[1], "dim"), around);
+    (m[2] || "").split(/\[([^\]]+)\]/).forEach((piece, i) => {
+      if (i % 2) { around.append(el("mark", piece)); length = [...piece].length; } else around.append(piece);
+    });
+    row.append(el("span", "#" + m[1], "where"), around);
+    row.onclick = () => goTo(position, length);
     card.append(row);
   } else if (m = line.match(/^🔤 (.*) → (\d+)/)) {
     results.append(el("div", `${m[1]} = ${m[2]}`, "dim digits"));
   } else if (line === "∞") {
-    card = el("article", "", "panel result");
+    card = el("article", "", "result");
     card.append(el("div", "∞", "count"));
     results.append(card);
   } else if (line.startsWith("🤖")) {
-    eta.textContent = line.slice(2).trim(); bar.removeAttribute("value");
+    const text = line.slice(2).trim(), n = /([\d,]+) digits|\(([\d,]+)\)|searching ([\d,]+)|Computing ([\d,]+)/.exec(text), count = n ? n.slice(1).find(Boolean) : "";
+    eta.textContent = /Measuring/.test(text) ? "בודק את הרשת והמחשב…"
+      : /Searching as far as ([\d.]+) s/.test(text) ? `מחפש כמה שאפשר ב-${/([\d.]+) s/.exec(text)[1]} שניות`
+      : /Parts on disk/.test(text) ? `מחפש קודם בדיסק (${count} ספרות). הקריאה הראשונה לוקחת כמה שניות…`
+      : /Saved digits/.test(text) ? `מחפש קודם במטמון (${count} ספרות)`
+      : /saved computed/.test(text) ? `מחפש במטמון (${count} ספרות)`
+      : /parts on disk, searching/.test(text) ? `מחפש בדיסק (${count} ספרות)`
+      : /network is too slow/.test(text) ? "הרשת איטית מדי, מחפש רק מה ששמור"
+      : text;
+    bar.removeAttribute("value");
   } else if (line.startsWith("🧮")) {
     eta.textContent = "מחשב ספרות…"; bar.removeAttribute("value");
   } else if (/^(❌|usage|Traceback|main\.py: error)|Error:|Drive almost full/.test(line)) {
-    results.append(el("div", line, "panel digits"));
+    results.append(el("div", line, "result digits"));
   }
 }
 
@@ -428,11 +569,26 @@ form.onsubmit = async event => {
     settings.grid = image.W * image.d;  // draw hits as a picture
     if (image.bw) settings.bw = image.digits;
   }
+  const query = settings.search.trim();
+  if ($("binMode").value === "bw" && query && !(image && image.bw)) {  // anything as a black and white pattern: 0s and 1s as they are, else the bits of its text
+    settings.bw = /^[01]+$/.test(query) ? query
+      : Array.from(new TextEncoder().encode(query), b => b.toString(2).padStart(8, "0")).join("");
+    settings.search = "";
+    wall.kind = "bw"; wall.unit = 1; wall.d = 1; wall.parity = 0; wall.stage = null; wall.highlight = null;
+    wall.patterns = [bitsPattern(settings.bw)];
+  } else setKind(settings.search);
+  wall.limit = 0; wall.start = 1; wall.digits = "";  // the new search decides what may be shown
   $("run").disabled = true; $("stop").hidden = false;
-  results.replaceChildren(); $("log").textContent = ""; $("logbox").hidden = false;
+  results.replaceChildren(); $("log").textContent = ""; $("logbox").hidden = false; clearFocus();
   $("status").hidden = false; bar.removeAttribute("value"); eta.textContent = "מתחיל…"; phase = card = calc = null;
   let end = "";
   const began = Date.now();
+  budget = !settings.real && +settings.seconds > 0 ? +settings.seconds : 0;
+  const clock = budget && setInterval(() => {  // a run with seconds: the bar is the time, so it always moves
+    const spent = (Date.now() - began) / 1000;
+    bar.value = Math.min(spent / budget, 1);
+    $("left").textContent = `עברו ${spent.toFixed(1)} מתוך ${budget} שניות`;
+  }, 200);
   try {
     const response = await post("/run", settings);
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -447,14 +603,16 @@ form.onsubmit = async event => {
     if (rest) showLine(rest);
     end = end.includes("finished") ? "הסתיים ✓" : "נעצר לפני הסוף. הפרטים ביומן המלא.";
   } catch (error) { end = "החיבור לשרת נותק: " + error; }
+  clearInterval(clock); $("left").textContent = "";
   const secs = Math.round((Date.now() - began) / 100) / 10;
   end += ` · סה"כ ${secs >= 60 ? `${Math.floor(secs / 60)}:${String(Math.round(secs % 60)).padStart(2, "0")} דקות` : `${secs} שניות`}`;
   eta.textContent = end; bar.value = end.startsWith("הסתיים") ? 1 : 0;
   $("run").disabled = false; $("stop").hidden = true;
-  showDisk();
+  showDisk(); load();  // the disk may hold more digits now
+  const first = results.querySelector(".hit"); if (first) first.click();  // show the first hit on the wall
 };
 
 localStorage.removeItem("history");
-showSources(); showDisk();
+showSources(); showDisk(); load();
 </script>
 </html>
