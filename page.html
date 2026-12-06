@@ -4,107 +4,170 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>חיפוש בפאי</title>
 <style>
-  :root { --bg:#0b0f1a; --card:#141a2a; --line:#27304a; --text:#e9ecf5; --dim:#98a3bf; --accent:#6c8cff; --gold:#ffd166 }
+  :root {
+    --paper:#eceff5; --card:#fff; --ink:#141a30; --dim:#5b6480; --line:#d3d8e6;
+    --cobalt:#2b3fe0; --cobalt-dark:#1d2bb0; --marker:#ffe14d; --danger:#c8372d;
+    --mono:"Cascadia Mono",Consolas,"SF Mono",ui-monospace,monospace;
+  }
   * { box-sizing:border-box }
   [hidden] { display:none !important }
-  body { margin:0; font:16px/1.5 system-ui; color:var(--text); background:radial-gradient(900px 500px at 50% -150px,#222d55,var(--bg)) fixed var(--bg) }
-  main { max-width:780px; margin:auto; padding:2rem 1rem 4rem; display:grid; gap:1rem }
-  header { text-align:center }
-  header b { font:700 4rem/1 Georgia,serif; color:var(--gold); display:block }
-  h1 { margin:.2rem 0; font-size:1.7rem }
-  #disk, .dim { color:var(--dim); font-size:.9rem }
-  .card, details { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:1.1rem }
-  form { display:grid; gap:1rem }
-  label { display:grid; gap:.3rem }
-  input { width:100%; font:inherit; color:inherit; background:#0d1220; border:1px solid var(--line); border-radius:10px; padding:.55rem .8rem }
-  input[type=number] { direction:ltr }
-  input:focus-visible, button:focus-visible, summary:focus-visible, .modes input:focus-visible + span { outline:2px solid var(--gold); outline-offset:2px }
+  body {
+    margin:0; font:16px/1.55 "Segoe UI Variable","Segoe UI",system-ui,sans-serif; color:var(--ink);
+    background-color:var(--paper);
+    /* graph paper: the same grid the picture search draws on */
+    background-image:linear-gradient(#dde2ee 1px,transparent 1px),linear-gradient(90deg,#dde2ee 1px,transparent 1px);
+    background-size:24px 24px;
+  }
+  main { max-width:860px; margin:auto; padding:1.5rem 1rem 4rem; display:grid; gap:1.1rem }
+
+  header { display:flex; align-items:baseline; gap:.8rem; flex-wrap:wrap }
+  header .pi { font:700 2.6rem/1 Georgia,serif; color:var(--cobalt) }
+  h1 { margin:0; font-size:1.4rem; font-weight:700 }
+  #disk { margin-inline-start:auto; font-size:.85rem; color:var(--dim) }
+
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:1.1rem 1.2rem; box-shadow:0 1px 0 var(--line) }
+  .dim { color:var(--dim); font-size:.9rem }
+  label { display:grid; gap:.3rem; font-size:.9rem; color:var(--dim) }
+  input, select {
+    width:100%; font:inherit; color:var(--ink); background:#fff; border:1px solid #b9c0d4; border-radius:6px;
+    padding:.5rem .7rem; min-height:2.5rem;
+  }
+  input[type=number], input[type=time], input[type=date] { direction:ltr; text-align:right }
+  :is(input,select,button,summary,.tab,.drop):focus-visible { outline:3px solid var(--cobalt); outline-offset:2px }
+
+  /* the search box is the one big thing on the page */
   .searchrow { display:flex; gap:.6rem }
-  .searchrow input { font:1.35rem ui-monospace,monospace; text-align:center }
-  button { font:inherit; font-weight:600; border:0; border-radius:10px; padding:.55rem 1.5rem; background:var(--accent); color:#08102a; cursor:pointer }
-  button:disabled { opacity:.4; cursor:default }
-  #stop { background:#ff7b72 }
-  .modes { display:flex; flex-wrap:wrap; gap:.4rem; border:0; margin:0; padding:0 }
-  .modes legend { margin-bottom:.4rem; color:var(--dim) }
-  .modes label { cursor:pointer }
-  .modes input { position:absolute; opacity:0; width:1px }
-  .modes span { display:block; padding:.4rem 1rem; border:1px solid var(--line); border-radius:99px }
-  .modes input:checked + span { background:var(--accent); border-color:var(--accent); color:#08102a; font-weight:600 }
-  .fields { display:grid; gap:.8rem; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)) }
-  summary { cursor:pointer; color:var(--dim) }
-  details[open] summary { margin-bottom:.8rem }
-  progress { width:100%; height:.7rem; accent-color:var(--accent) }
+  #search { font:600 1.7rem/1.2 var(--mono); padding:.6rem .9rem; min-height:3.6rem; letter-spacing:.04em; border-width:2px; border-color:var(--ink) }
+  #search::placeholder { color:#a6adc2; font-weight:400 }
+  button { font:inherit; font-weight:700; border:0; border-radius:6px; padding:0 1.6rem; background:var(--cobalt); color:#fff; cursor:pointer; min-height:3.6rem }
+  button:hover:not(:disabled) { background:var(--cobalt-dark) }
+  button:disabled { opacity:.45; cursor:default }
+  #stop { background:var(--danger) }
+
+  .tabs { display:flex; gap:.2rem; margin:1rem 0 0; border-bottom:2px solid var(--line) }
+  .tab { background:none; color:var(--dim); font-weight:600; min-height:0; padding:.5rem 1rem; border-radius:6px 6px 0 0; margin-bottom:-2px; border-bottom:2px solid transparent }
+  .tab:hover:not(:disabled) { background:#f1f3f9; color:var(--ink) }
+  .tab[aria-selected=true] { color:var(--cobalt); border-bottom-color:var(--cobalt) }
+  .tabpanel { padding-top:1rem; display:grid; gap:.8rem }
+  .row { display:grid; gap:.8rem; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)) }
+
+  .drop { display:grid; place-items:center; gap:.2rem; text-align:center; padding:1.4rem; border:2px dashed #aab2cb; border-radius:6px; cursor:pointer; color:var(--dim); background:#f7f8fc }
+  .drop:hover, .drop.over { border-color:var(--cobalt); background:#eef1ff; color:var(--ink) }
+  .drop input { position:absolute; opacity:0; width:1px; height:1px; min-height:0 }
+  .drop b { color:var(--ink) }
+  #imgPreview { image-rendering:pixelated; border:1px solid var(--ink); justify-self:start; max-width:100% }
+
+  .source { display:grid; gap:.8rem }
+  .source .head { display:grid; grid-template-columns:minmax(160px,230px) 1fr; gap:1rem; align-items:end }
+  @media (max-width:560px) { .source .head { grid-template-columns:1fr } .searchrow { flex-wrap:wrap } #search { font-size:1.35rem } }
+
+  details.panel summary { cursor:pointer; color:var(--dim); font-weight:600 }
+  details[open] summary { margin-bottom:.9rem }
+
+  #status { display:grid; gap:.5rem }
+  progress { width:100%; height:.6rem; accent-color:var(--cobalt) }
+  #eta { font-variant-numeric:tabular-nums }
+
   #results { display:grid; gap:1rem }
-  .result h2 { margin:0; font-size:1.1rem; font-weight:500 }
-  .count { font-size:2.6rem; font-weight:700; color:var(--gold); direction:ltr; text-align:right }
-  .digits { direction:ltr; unicode-bidi:isolate; font-family:ui-monospace,monospace; overflow-wrap:anywhere }
-  .hit { display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap; direction:ltr; border-top:1px solid var(--line); padding:.45rem 0 }
-  mark { background:var(--gold); color:#111; border-radius:4px; padding:0 .15rem; font-weight:700 }
-  pre { direction:ltr; text-align:left; margin:0; max-height:40vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem }
+  .result h2 { margin:0 0 .2rem; font-size:1rem; font-weight:600; color:var(--dim) }
+  .count { font:700 2.8rem/1.1 var(--mono); direction:ltr; text-align:right }
+  .digits { direction:ltr; unicode-bidi:isolate; font-family:var(--mono); overflow-wrap:anywhere }
+  .hit { display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap; direction:ltr; border-top:1px solid var(--line); padding:.5rem 0; font-family:var(--mono) }
+  mark { background:var(--marker); color:var(--ink); padding:.05rem .2rem; font-weight:700; box-shadow:0 0 0 1px #d8b900 }
+  .result canvas { max-width:100%; border:1px solid var(--ink); margin-top:.4rem }
+  pre { direction:ltr; text-align:left; margin:0; max-height:40vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:.8rem var(--mono) }
+  @media (prefers-reduced-motion:no-preference) { progress { transition:all .2s } }
 </style>
 <main>
   <header>
-    <b aria-hidden="true">π</b>
+    <span class="pi" aria-hidden="true">π</span>
     <h1>חיפוש בפאי</h1>
     <div id="disk" aria-live="polite"></div>
   </header>
 
-  <form id="form">
-    <div class="card" style="display:grid;gap:.8rem">
-      <label for="search">מה לחפש? ספרות או מילה (עברית או אנגלית). אפשר כמה, עם רווח</label>
+  <form id="form" style="display:grid;gap:1.1rem">
+    <section class="panel" aria-label="מה לחפש">
       <div class="searchrow">
-        <input id="search" name="search" dir="auto" autocomplete="off" placeholder="999999 שלום">
+        <input id="search" name="search" dir="auto" autocomplete="off" placeholder="999999   או   שלום" aria-label="מה לחפש">
         <button id="run">חפש</button>
         <button type="button" id="stop" hidden>עצור</button>
       </div>
-      <div class="fields" id="pickers">
-        <label>תאריך<input type="date" id="pickDate"></label>
-        <label>פורמט תאריך<select id="dateFormat">
-          <option value="DDMMYYYY">יום חודש שנה (31122025)</option>
-          <option value="DDMMYY">יום חודש שנה קצרה (311225)</option>
-          <option value="YYYYMMDD">שנה חודש יום (20251231)</option>
-          <option value="MMDDYYYY">חודש יום שנה (12312025)</option></select></label>
-        <label>שעה<input type="time" id="pickTime" step="1"></label>
-        <label>קובץ (תמונה או טקסט)<input type="file" id="pickFile"></label>
-        <label>תמונה: כמה צבעים<select id="imgColors">
-          <option value="bw">שחור לבן (0-4 שחור, 5-9 לבן)</option>
-          <option value="1">9 צבעים (ספרה לפיקסל)</option>
-          <option value="2">99 צבעים (2 ספרות)</option>
-          <option value="3">999 צבעים (3 ספרות)</option></select></label>
-        <label>תמונה: רוחב בפיקסלים<input type="number" id="imgWidth" min="1" max="64" value="4"></label>
-        <label>קובץ טקסט: רווחים<select id="spaces">
-          <option value="keep">עם רווחים (כל מילה חיפוש נפרד)</option>
-          <option value="remove">בלי רווחים (כל הקובץ ברצף אחד)</option></select></label>
-        <label>תמונה/קובץ אחר: כמה ספרות מטביעת האצבע<input type="number" id="printLength" min="1" max="77" placeholder="הכל"></label>
-      </div>
-      <div class="dim" id="pickNote"></div>
-      <canvas id="imgPreview" hidden style="image-rendering:pixelated;border:1px solid var(--line,#888);justify-self:start"></canvas>
-    </div>
 
-    <div class="card" style="display:grid;gap:.8rem">
-      <fieldset class="modes"><legend>איפה לחפש</legend>
-        <label><input type="radio" name="mode" value="disk" checked><span>מה שבדיסק</span></label>
-        <label><input type="radio" name="mode" value="download"><span>הורדה</span></label>
-        <label><input type="radio" name="mode" value="compute"><span>חישוב</span></label>
-        <label><input type="radio" name="mode" value="both"><span>משולב</span></label>
-        <label><input type="radio" name="mode" value="auto"><span>אוטומטי ⚡</span></label>
-        <label><input type="radio" name="mode" value="stream"><span>זרימה</span></label>
-        <label><input type="radio" name="mode" value="real"><span>אמיתי ∞</span></label>
-      </fieldset>
-      <div class="dim" id="explain"></div>
-      <div class="fields">
-        <label data-modes="disk download both">לחפש רק ב-X ספרות ראשונות (ריק = הכל)<input type="number" name="first" min="1"></label>
+      <div class="tabs" role="tablist" aria-label="סוג החיפוש">
+        <button type="button" class="tab" role="tab" id="tab-text" aria-controls="pane-text" aria-selected="true">ספרות ומילים</button>
+        <button type="button" class="tab" role="tab" id="tab-date" aria-controls="pane-date" aria-selected="false">תאריך ושעה</button>
+        <button type="button" class="tab" role="tab" id="tab-file" aria-controls="pane-file" aria-selected="false">קובץ או תמונה</button>
+      </div>
+
+      <div class="tabpanel" id="pane-text" role="tabpanel" aria-labelledby="tab-text">
+        <div class="dim">כותבים ספרות, או מילה בעברית או באנגלית. כל אות הופכת לשתי ספרות (A=01, א=01). אפשר כמה חיפושים עם רווח ביניהם.</div>
+      </div>
+
+      <div class="tabpanel" id="pane-date" role="tabpanel" aria-labelledby="tab-date" hidden>
+        <div class="row">
+          <label>תאריך<input type="date" id="pickDate"></label>
+          <label>איך לכתוב אותו<select id="dateFormat">
+            <option value="DDMMYYYY">יום חודש שנה (31122025)</option>
+            <option value="DDMMYY">יום חודש שנה קצרה (311225)</option>
+            <option value="YYYYMMDD">שנה חודש יום (20251231)</option>
+            <option value="MMDDYYYY">חודש יום שנה (12312025)</option></select></label>
+          <label>שעה<input type="time" id="pickTime" step="1"></label>
+        </div>
+        <div class="dim">הבחירה נוספת לתיבת החיפוש כספרות.</div>
+      </div>
+
+      <div class="tabpanel" id="pane-file" role="tabpanel" aria-labelledby="tab-file" hidden>
+        <label class="drop" id="drop">
+          <b>גרור לכאן קובץ, או לחץ לבחירה</b>
+          <span>תמונה: מחפשים אותה בפאי כתמונה. טקסט: כל המילים נכנסות. כל קובץ אחר: טביעת האצבע שלו.</span>
+          <input type="file" id="pickFile">
+        </label>
+        <div class="row" id="fileImage" hidden>
+          <label>צבעים<select id="imgColors">
+            <option value="bw">שחור לבן (0-4 שחור, 5-9 לבן)</option>
+            <option value="1">9 צבעים (ספרה לפיקסל)</option>
+            <option value="2">99 צבעים (2 ספרות)</option>
+            <option value="3">999 צבעים (3 ספרות)</option></select></label>
+          <label>רוחב בפיקסלים<input type="number" id="imgWidth" min="1" max="64" value="4"></label>
+        </div>
+        <div class="row" id="fileText" hidden>
+          <label>רווחים<select id="spaces">
+            <option value="keep">עם רווחים: כל מילה היא חיפוש נפרד</option>
+            <option value="remove">בלי רווחים: כל הקובץ ברצף אחד</option></select></label>
+        </div>
+        <div class="row" id="fileOther" hidden>
+          <label>כמה ספרות מטביעת האצבע<input type="number" id="printLength" min="1" max="77" placeholder="הכל"></label>
+        </div>
+        <canvas id="imgPreview" hidden aria-label="התמונה כפי שתחופש"></canvas>
+      </div>
+      <div class="dim" id="pickNote" aria-live="polite" style="margin-top:.6rem"></div>
+    </section>
+
+    <section class="panel source" aria-label="איפה לחפש">
+      <div class="head">
+        <label>איפה לחפש<select name="mode" id="mode">
+          <option value="disk">מה שבדיסק</option>
+          <option value="auto">אוטומטי (הכי מהיר)</option>
+          <option value="download">הורדה</option>
+          <option value="compute">חישוב</option>
+          <option value="both">משולב (חישוב והורדה)</option>
+          <option value="stream">זרימה</option>
+          <option value="real">אמיתי ∞</option></select></label>
+        <div class="dim" id="explain"></div>
+      </div>
+      <div class="row">
+        <label data-modes="disk download both">רק בספרות הראשונות (ריק = הכל)<input type="number" name="first" min="1"></label>
         <label data-modes="download both">להוריד עד כמה GB<input type="number" name="gb" min="0" step="any" required></label>
         <label data-modes="compute both">כמה ספרות לחשב<input type="number" name="compute" min="1" required></label>
-        <label data-modes="auto">כמה ספרות (או השאר ריק ומלא זמן)<input type="number" name="digits" min="1"></label>
+        <label data-modes="auto">כמה ספרות (או ריק, ולמלא זמן)<input type="number" name="digits" min="1"></label>
         <label data-modes="auto">או: כמה שניות להקדיש<input type="number" name="seconds" min="1" step="any"></label>
         <label data-modes="stream">כמה GB לסרוק<input type="number" name="stream" min="0.001" step="any" required></label>
       </div>
-    </div>
+    </section>
 
-    <details>
+    <details class="panel">
       <summary>הגדרות מתקדמות</summary>
-      <div class="fields">
+      <div class="row">
         <label>כמה מיקומים להציג<input type="number" name="show" min="0" value="5"></label>
         <label>ספרות מסביב לכל תוצאה<input type="number" name="context" min="0" value="10"></label>
         <label>תיקיית החלקים<input name="dir" dir="ltr" value="__DIR__"></label>
@@ -115,12 +178,12 @@
     </details>
   </form>
 
-  <section class="card" id="status" hidden>
+  <section class="panel" id="status" hidden>
     <progress id="bar" max="1" aria-label="התקדמות"></progress>
     <div id="eta" aria-live="polite"></div>
   </section>
   <section id="results" aria-live="polite"></section>
-  <details id="logbox" hidden><summary>יומן מלא</summary><pre id="log"></pre></details>
+  <details class="panel" id="logbox" hidden><summary>יומן מלא</summary><pre id="log"></pre></details>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -131,7 +194,7 @@ const EXPLAIN = {
   compute: "המחשב מחשב את הספרות בעצמו, בלי להוריד.",
   both: "מחשב ומוריד במקביל, בודק שהם זהים ומחפש במקור הארוך יותר.",
   stream: "מוריד, מחפש ומוחק, בלי לתפוס מקום בדיסק. כל חיפוש מוריד מחדש.",
-  auto: "בוחר לבד את הדרך המהירה: קודם ספרות שמורות מחישוב, אחר כך חלקי הדיסק, ואם צריך עוד, זרימה או חישוב לפי מהירות האינטרנט והמחשב. בוחרים כמה ספרות, או כמה שניות, והוא יעשה הכי הרבה ספרות שאפשר בזמן הזה.",
+  auto: "בוחר לבד את הדרך המהירה: ספרות שמורות מחישוב, אחר כך חלקי הדיסק, ואם צריך עוד, זרימה או חישוב לפי מהירות האינטרנט והמחשב. בוחרים כמה ספרות או כמה שניות.",
   real: "בכל פאי, כל רצף מופיע אינסוף פעמים (השערה שעוד לא הוכחה).",
 };
 const el = (tag, text = "", className = "") => Object.assign(document.createElement(tag), {textContent: text, className});
@@ -146,13 +209,31 @@ function showMode() {
   }
 }
 
-// remember the settings in this browser
-for (const input of form.querySelectorAll("input[name]")) {  // the pickers have no name and are not remembered
+// remember the settings in this browser (the pickers have no name and are not remembered)
+for (const input of form.querySelectorAll("input[name], select[name]")) {
   const saved = localStorage.getItem("set." + input.name);
-  if (saved !== null) input.type === "radio" ? input.checked = input.value === saved : input.value = saved;
+  if (saved !== null) input.value = saved;
   input.addEventListener("change", () => localStorage.setItem("set." + input.name, input.value));
 }
 form.addEventListener("change", event => { showMode(); if (event.target.name === "dir") showDisk(); });
+
+// tabs: one kind of input at a time
+const tabs = [...document.querySelectorAll(".tab")];
+function selectTab(tab) {
+  for (const t of tabs) {
+    t.setAttribute("aria-selected", t === tab);
+    $(t.getAttribute("aria-controls")).hidden = t !== tab;
+  }
+}
+tabs.forEach((tab, i) => {
+  tab.onclick = () => selectTab(tab);
+  tab.onkeydown = event => {  // arrows move between tabs (right arrow goes to the previous one in a right-to-left page)
+    const step = {ArrowLeft: 1, ArrowRight: -1}[event.key];
+    if (!step) return;
+    const next = tabs[(i + step + tabs.length) % tabs.length];
+    selectTab(next); next.focus();
+  };
+});
 
 // date, time and file pickers: each adds digits to the search box
 const addToSearch = (digits, note) => {
@@ -163,36 +244,48 @@ const addToSearch = (digits, note) => {
 $("pickDate").onchange = event => {
   const [y, m, d] = event.target.value.split("-");
   if (!y) return;
-  const format = $("dateFormat").value;
-  const digits = {DDMMYYYY: d + m + y, DDMMYY: d + m + y.slice(-2), YYYYMMDD: y + m + d, MMDDYYYY: m + d + y}[format];
+  const digits = {DDMMYYYY: d + m + y, DDMMYY: d + m + y.slice(-2), YYYYMMDD: y + m + d, MMDDYYYY: m + d + y}[$("dateFormat").value];
   addToSearch(digits, `תאריך ${d}/${m}/${y} נוסף כ-${digits}`);
 };
 $("pickTime").onchange = event => {
   const digits = event.target.value.replaceAll(":", "");
   if (digits) addToSearch(digits, `שעה ${event.target.value} נוספה כ-${digits}`);
 };
-$("pickFile").onchange = async event => {
-  const file = event.target.files[0];
-  if (!file) return;
-  if (file.type.startsWith("image/")) { imageFile = file; event.target.value = ""; return runImage(); }
+
+const showFileOptions = kind => {  // image, text or other: only the options that matter for it
+  $("fileImage").hidden = kind !== "image"; $("fileText").hidden = kind !== "text"; $("fileOther").hidden = kind !== "other";
+  if (kind !== "image") $("imgPreview").hidden = true;
+};
+async function readFile(file) {
+  if (file.type.startsWith("image/")) { imageFile = file; showFileOptions("image"); return runImage(); }
+  imageFile = null; image = null;
   const bytes = new Uint8Array(await file.arrayBuffer());
   let text = null;
   try { text = new TextDecoder("utf-8", {fatal: true}).decode(bytes); } catch {}
-  if (text !== null && !text.includes("\0")) {  // a text file: search its first words (and numbers)
+  if (text !== null && !text.includes("\u0000")) {  // a text file: every word and number in it
+    showFileOptions("text");
     const words = text.match(/[0-9]+|[A-Za-zא-ת]+/g) || [];
     if (!words.length) { $("pickNote").textContent = "אין בקובץ מילים או מספרים לחיפוש"; return; }
     const remove = $("spaces").value === "remove";
     // with spaces: every different word is its own search; without: the whole file is one long search
     const query = remove ? words.join("") : [...new Set(words.map(w => w.toLowerCase()))].join(" ");
     addToSearch(query, `${file.name}: ${remove ? `כל הקובץ ברצף אחד (${words.length} מילים)` : `${query.split(" ").length} מילים שונות, כל אחת חיפוש נפרד`}`);
-  } else {  // an image or any other file: its SHA-256 fingerprint, as decimal digits
+  } else {  // any other file: its SHA-256 fingerprint, as decimal digits
+    showFileOptions("other");
     const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
     const decimal = BigInt("0x" + Array.from(hash, b => b.toString(16).padStart(2, "0")).join("")).toString();
     const length = Math.min(Math.max(+$("printLength").value || decimal.length, 1), decimal.length);
     addToSearch(decimal.slice(0, length), `${file.name}: טביעת האצבע (SHA-256) של הקובץ, ${length} ספרות`);
   }
+}
+$("pickFile").onchange = async event => {
+  const file = event.target.files[0];
   event.target.value = "";  // the same file can be picked again
+  if (file) await readFile(file);
 };
+for (const type of ["dragenter", "dragover"]) $("drop").addEventListener(type, e => { e.preventDefault(); $("drop").classList.add("over"); });
+for (const type of ["dragleave", "drop"]) $("drop").addEventListener(type, () => $("drop").classList.remove("over"));
+$("drop").addEventListener("drop", e => { e.preventDefault(); if (e.dataTransfer.files[0]) readFile(e.dataTransfer.files[0]); });
 
 // ---- picture search: every pixel becomes the number of its nearest palette colour ----
 const BASIC = [[0,0,0],[255,255,255],[230,30,30],[30,180,30],[40,60,230],[250,220,30],[30,210,220],[220,40,200],[128,128,128]];
@@ -209,7 +302,7 @@ function colorOf(d, n, bw) {
   const hue = Math.floor((n - 1) / 9), l = ((n - 1) % 9 + 1) / 10;
   return hue === 0 ? Array(3).fill(Math.round(l * 255)) : hslToRgb((hue - 1) * 36 / 360, 1, l);
 }
-let image = null, imageFile = null;  // what was searched: {digits, d, W, H}
+let image = null, imageFile = null;  // what was searched: {digits, d, W, H, bw}
 async function runImage() {
   const bw = $("imgColors").value === "bw", d = bw ? 1 : +$("imgColors").value, W = Math.min(Math.max(+$("imgWidth").value || 4, 1), 64);
   const bitmap = await createImageBitmap(imageFile);
@@ -240,10 +333,9 @@ async function runImage() {
     ((bw ? digits.length > 46 : digits.length > 14) ? " (כנראה לא יימצא; נסה פחות פיקסלים או פחות צבעים)" : "");
 }
 $("imgColors").onchange = $("imgWidth").onchange = () => { if (imageFile) runImage(); };
-const imageCanvases = [];
 function drawHit(position, rowDigits, above, digits) {
   if (!image) return;
-  const {d, W, H, bw} = image, rows = Math.ceil(digits.length / rowDigits), w = rowDigits / d, scale = Math.max(4, Math.floor(320 / w));
+  const {d, H, bw} = image, rows = Math.ceil(digits.length / rowDigits), w = rowDigits / d, scale = Math.max(4, Math.floor(320 / w));
   const canvas = Object.assign(document.createElement("canvas"), {width: w * scale, height: rows * scale});
   const ctx = canvas.getContext("2d");
   ctx.fillStyle = "#222"; ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -255,7 +347,7 @@ function drawHit(position, rowDigits, above, digits) {
   }
   ctx.strokeStyle = "#f0f"; ctx.lineWidth = 2;
   ctx.strokeRect(1, above * scale + 1, w * scale - 2, H * scale - 2);  // the searched picture; the rest is pi around it
-  const card = el("article", "", "card result");
+  const card = el("article", "", "panel result");
   card.append(el("div", "מקום #" + position.toLocaleString(), "dim"), canvas);
   results.append(card);
 }
@@ -263,7 +355,8 @@ function drawHit(position, rowDigits, above, digits) {
 async function showDisk() {
   try {
     const s = await (await fetch("/status?dir=" + encodeURIComponent(form.elements.dir.value))).json();
-    $("disk").textContent = `בדיסק: ${s.digits.toLocaleString()} ספרות (${s.gigabytes} GB) · פנוי: ${s.free} GB`;
+    const n = text => "⁦" + text + "⁩";  // keep each number and its unit together in right-to-left text
+    $("disk").textContent = `בדיסק: ${n(s.digits.toLocaleString())} ספרות, ${n(s.gigabytes + " GB")} · פנוי: ${n(s.free + " GB")}`;
   } catch { $("disk").textContent = ""; }
 }
 
@@ -293,8 +386,8 @@ function showLine(line) {
   }
   if (m = line.match(/^🖼 (\d+) (\d+) (\d+) (\d+)$/)) return drawHit(+m[1], +m[2], +m[3], m[4]);
   $("log").append(line + "\n");
-  if (m = line.match(/^✅ Found ([\d,]+) occurrence\(s\) of (\d+)\./)) {
-    card = el("article", "", "card result");
+  if (m = line.match(/^✅ Found ([\d,]+) occurrence\(s\) of (.+?)\./)) {
+    card = el("article", "", "panel result");
     const title = el("h2", "מופעים של ");
     title.append(el("span", m[2], "digits"));
     card.append(title, el("div", m[1], "count"));
@@ -307,9 +400,9 @@ function showLine(line) {
     row.append(el("span", "#" + m[1], "dim"), around);
     card.append(row);
   } else if (m = line.match(/^🔤 (.*) → (\d+)/)) {
-    results.append(el("div", `${m[1]} = ${m[2]}`, "dim"));
+    results.append(el("div", `${m[1]} = ${m[2]}`, "dim digits"));
   } else if (line === "∞") {
-    card = el("article", "", "card result");
+    card = el("article", "", "panel result");
     card.append(el("div", "∞", "count"));
     results.append(card);
   } else if (line.startsWith("🤖")) {
@@ -317,7 +410,7 @@ function showLine(line) {
   } else if (line.startsWith("🧮")) {
     eta.textContent = "מחשב ספרות…"; bar.removeAttribute("value");
   } else if (/^(❌|usage|Traceback|main\.py: error)|Error:|Drive almost full/.test(line)) {
-    results.append(el("div", line, "card digits"));
+    results.append(el("div", line, "panel digits"));
   }
 }
 
