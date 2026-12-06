@@ -14,6 +14,7 @@ hold 19 digits (42% of plain text), so the parts are saved as downloaded.
 Options (see --help): --search, --show, --context, --dir, --workers, --downloads, --keep-free
 """
 import argparse
+import math
 import os
 import shutil
 import sys
@@ -25,6 +26,7 @@ import numpy as np
 import requests
 
 URL = "https://storage.googleapis.com/pi100t/Pi%20-%20Dec%20-%20Chudnovsky/Pi%20-%20Dec%20-%20Chudnovsky%20-%20{}.ycd"
+FIRST = float("inf")  # --first: search only this many digits
 PARTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "parts")
 FILE_DIGITS = 100_000_000_000  # digits in each source file
 DATA_START = 200               # header bytes before the first word
@@ -167,7 +169,13 @@ def search(query: str, limit: int = 1):
     Position N is the Nth digit after the decimal point.
     """
     needle = query.encode()
-    jobs = [(part_path(i), i, part_info(i)[3], needle, limit) for i in range(parts_total())]
+    jobs, remaining = [], FIRST
+    for i in range(parts_total()):
+        if remaining <= 0:
+            break
+        size = min(part_info(i)[3], remaining)
+        jobs.append((part_path(i), i, size, needle, limit))
+        remaining -= size
     count, found, offset, tail = 0, [], 0, b""
     edge, start, shown = len(needle) - 1, time.time(), 0
     with ProcessPoolExecutor(SEARCHERS) as pool:
@@ -225,9 +233,64 @@ def to_digits(query: str):
 
 
 def compute(n: int) -> bytes:
-    """Compute pi: b"3" followed by n digits after the decimal point."""
-    bits = int((n + 20) * 3.33)  # 20 guard digits, so rounding never reaches digit n
-    return gmpy2.const_pi(bits).digits(10, n + 20)[0][:n + 1].encode()
+    """Compute pi: b"3" followed by n digits after the decimal point.
+    Chudnovsky with binary splitting; prints "🧮 12.3%" from the work actually done
+    (cost model: merging s terms ~ s*log2(s), so the percentage is an estimate of time)."""
+    terms = n // 14 + 2
+    cost = lambda s: max(s * math.log2(s), 1)
+    totals = {}
+
+    def total(s):  # cost of the whole subtree; only ~2 distinct sizes per level, so this is cheap
+        if s not in totals:
+            totals[s] = 1 if s == 1 else cost(s) + total(s // 2) + total(s - s // 2)
+        return totals[s]
+
+    final = 3 * cost(terms)  # sqrt, multiply and divide at full size
+    grand, done, shown = total(terms) + final, 0, time.time()
+
+    def tick(work):
+        nonlocal done, shown
+        done += work
+        if time.time() - shown >= 1:
+            shown = time.time()
+            print(f"🧮 {min(done / grand, 0.999):.1%}", flush=True)
+
+    def split(a, b):  # (P, Q, T) of terms a..b-1
+        if b - a == 1:
+            p = q = gmpy2.mpz(1) if a == 0 else None
+            if a:
+                p = gmpy2.mpz((6 * a - 5) * (2 * a - 1) * (6 * a - 1))
+                q = gmpy2.mpz(a) ** 3 * 10939058860032000
+            t = p * (13591409 + 545140134 * a)
+            tick(1)
+            return p, q, -t if a & 1 else t
+        m = (a + b) // 2
+        p1, q1, t1 = split(a, m)
+        p2, q2, t2 = split(m, b)
+        tick(cost(b - a))
+        return p1 * p2, q1 * q2, t1 * q2 + p1 * t2
+
+    _, q, t = split(0, terms)
+    scale = gmpy2.mpz(10) ** (n + 20)  # 20 guard digits, so rounding never reaches digit n
+    root = gmpy2.isqrt(10005 * scale * scale)
+    return str(q * 426880 * root // t)[:n + 1].encode()
+
+
+def compute_cached(n: int, folder: str) -> bytes:
+    """compute(), but saved in the parts folder: a request for the same or fewer digits is just read back."""
+    path = os.path.join(folder, "computed_pi.txt")
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            cached = f.read(n + 1)
+        if len(cached) == n + 1:
+            print("💾 Using saved digits, nothing to compute", flush=True)
+            return cached
+    digits = compute(n)
+    os.makedirs(folder, exist_ok=True)
+    with open(path + ".tmp", "wb") as f:  # temp name, so a stopped run never leaves a half file
+        f.write(digits)
+    os.replace(path + ".tmp", path)
+    return digits
 
 
 def prepare(args):
@@ -248,7 +311,7 @@ def prepare(args):
     print(f"🧮 Computing {n:,} digits...", flush=True)
     start = time.time()
     with ProcessPoolExecutor(1) as pool:  # its own process, so the download keeps running
-        job = pool.submit(compute, n)
+        job = pool.submit(compute_cached, n, PARTS_DIR)
         if gigabytes is not None:
             download(gigabytes)
         computed = job.result()
@@ -304,12 +367,13 @@ def run_query(query: str, computed, real: bool, show: int, context: int):
 
 
 def main():
-    global PARTS_DIR, SEARCHERS, DOWNLOADS, MIN_FREE, STREAM_PARTS
+    global FIRST, PARTS_DIR, SEARCHERS, DOWNLOADS, MIN_FREE, STREAM_PARTS
     parser = argparse.ArgumentParser(description="Search the digits of pi.")
     parser.add_argument("words", nargs="*", metavar="WORDS", help="GB to download, and/or: compute DIGITS; or: stream GB; or: real")
     parser.add_argument("--search", nargs="+", metavar="QUERY", help="search these and exit, without asking")
     parser.add_argument("--show", type=int, default=0, metavar="N", help="list the first N positions")
     parser.add_argument("--context", type=int, default=0, metavar="N", help="show N digits on each side (implies --show 1)")
+    parser.add_argument("--first", type=int, metavar="N", help="search only the first N digits of the downloaded parts")
     parser.add_argument("--dir", default=PARTS_DIR, help="folder of the downloaded parts, e.g. on another drive")
     parser.add_argument("--workers", type=int, default=SEARCHERS, help="search processes, about 700 MB RAM each (default %(default)s)")
     parser.add_argument("--downloads", type=int, default=DOWNLOADS, help="parallel downloads (default %(default)s)")
@@ -319,6 +383,10 @@ def main():
         parser.error("--workers and --downloads start at 1, the other numbers at 0")
     PARTS_DIR, SEARCHERS, DOWNLOADS = os.path.abspath(args.dir), args.workers, args.downloads
     MIN_FREE = args.keep_free * 1024**3
+    if args.first is not None:
+        if args.first < 1:
+            parser.error("--first starts at 1")
+        FIRST = args.first
     show = args.show or int(args.context > 0)
 
     real = args.words == ["real"]  # the whole of pi: nothing to download or scan

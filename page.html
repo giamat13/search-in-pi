@@ -73,6 +73,7 @@
       </fieldset>
       <div class="dim" id="explain"></div>
       <div class="fields">
+        <label data-modes="disk download both">לחפש רק ב-X ספרות ראשונות (ריק = הכל)<input type="number" name="first" min="1"></label>
         <label data-modes="download both">להוריד עד כמה GB<input type="number" name="gb" min="0" step="any" required></label>
         <label data-modes="compute both">כמה ספרות לחשב<input type="number" name="compute" min="1" required></label>
         <label data-modes="stream">כמה GB לסרוק<input type="number" name="stream" min="0.001" step="any" required></label>
@@ -151,7 +152,7 @@ async function showDisk() {
   } catch { $("disk").textContent = ""; }
 }
 
-let phase = null, card = null;  // progress run the estimate is based on; result being filled
+let phase = null, card = null, calc = null;  // progress run the estimate is based on; result being filled
 function showLine(line) {
   let m;
   if (m = line.match(/^(\S+)\s+(\d+)\/(\d+) parts/u)) {
@@ -163,6 +164,16 @@ function showLine(line) {
     eta.textContent = `${icon === "🔍" ? "מחפש" : "מוריד"} · ${Math.floor(100 * done / total)}% (${done}/${total} חלקים)` +
       (+done > phase.first && +done < +total ? ` · נשארו בערך ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} דקות` : "");
     if (m = line.match(/Found: ([\d,]+)/)) eta.textContent += ` · נמצאו ${m[1]}`;
+    return;
+  }
+  if (m = line.match(/^🧮 ([\d.]+)%/)) {
+    const now = Date.now(), pct = +m[1];
+    if (!calc || pct < calc.pct) calc = {start: now, first: pct};
+    calc.pct = pct;
+    bar.value = pct / 100;
+    const left = pct > calc.first ? Math.round((now - calc.start) / (pct - calc.first) * (100 - pct) / 1000) : null;
+    eta.textContent = `מחשב ספרות · ${Math.floor(pct)}%` +
+      (left === null ? "" : ` · נשארו בערך ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} דקות`);
     return;
   }
   $("log").append(line + "\n");
@@ -200,7 +211,7 @@ form.onsubmit = async event => {
   showHistory(settings.search.trim());
   $("run").disabled = true; $("stop").hidden = false;
   results.replaceChildren(); $("log").textContent = ""; $("logbox").hidden = false;
-  $("status").hidden = false; bar.removeAttribute("value"); eta.textContent = "מתחיל…"; phase = card = null;
+  $("status").hidden = false; bar.removeAttribute("value"); eta.textContent = "מתחיל…"; phase = card = calc = null;
   let end = "";
   try {
     const response = await post("/run", settings);

@@ -45,7 +45,7 @@ def build_args(s: dict) -> list:
             args.append(gb)
         if (digits := number("compute", int)) is not None:
             args += ["compute", digits]
-    for name, kind in (("show", int), ("context", int), ("workers", int), ("downloads", int), ("keep_free", float)):
+    for name, kind in (("first", int), ("show", int), ("context", int), ("workers", int), ("downloads", int), ("keep_free", float)):
         if (value := number(name, kind)) is not None:
             args.append(f"--{name.replace('_', '-')}={value}")
     if folder := str(s.get("dir", "")).strip():
