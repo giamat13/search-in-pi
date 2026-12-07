@@ -1,0 +1,15 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "חיפוש בפאי (בדפדפן)",
+            "type": "debugpy",
+            "request": "launch",
+            "python": "C:/Users/furst/AppData/Local/Programs/Python/Python312/python.exe",
+            "program": "${workspaceFolder}/web.py",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "justMyCode": true
+        }
+    ]
+}
