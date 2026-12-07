@@ -1,7 +1,9 @@
 """Self-check: python test_main.py"""
+import multiprocessing
 import os
 import random
 import tempfile
+import time
 
 import numpy as np
 
@@ -80,6 +82,18 @@ if __name__ == "__main__":
         except ValueError:
             pass
     print("OK")
+
+
+def test_disk_limit():
+    with tempfile.TemporaryDirectory() as d:
+        main.calibrate_disk(d, seconds=0.2)  # measures with a test file, then deletes it
+        assert main.DISK_LIMIT[0] > 0 and os.listdir(d) == []
+    main.DISK_LIMIT = multiprocessing.Array("d", [1e6, 0.0])  # 1 MB/s: three 100 KB pieces take about 0.2 s
+    start = time.time()
+    for _ in range(3):
+        main.throttle(100_000)
+    assert time.time() - start >= 0.18
+    main.DISK_LIMIT = None
 
 
 def test_find_all_overlap():

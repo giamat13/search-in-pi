@@ -63,6 +63,77 @@ SEARCHERS = max((os.cpu_count() or 2) - 2, 1)  # each needs about 150 MB of RAM;
 DOWNLOADED = None  # bytes downloaded by all search processes, shared (see init_worker); shown so a slow network does not look stuck
 PEEK_WORDS = 500_000  # 4 MB: the first look at pi when nothing is saved
 CHUNK = 1 << 20  # words decompressed and searched at a time by scan_part
+DISK_LIMIT = None  # shared by all processes: [bytes per second allowed, time the disk is free again]; None = no limit yet
+DISK_SECONDS = 5  # the disk is first used at full speed this long, to measure it (see calibrate_disk)
+DISK_SHARE = 0.9  # the rest of the run uses this share of that speed; the user keeps the other 10%
+
+
+def throttle(nbytes: int):
+    """Wait until `nbytes` more fit under the disk limit, across all processes. No limit before calibrate_disk."""
+    if DISK_LIMIT is None:
+        return
+    with DISK_LIMIT.get_lock():
+        now = time.time()
+        start = max(now, DISK_LIMIT[1])
+        DISK_LIMIT[1] = start + nbytes / DISK_LIMIT[0]
+    time.sleep(start - now)
+
+
+class Limited:
+    """A file whose reads and writes wait for the disk limit."""
+
+    def __init__(self, f):
+        self.f = f
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.f.close()
+
+    def __getattr__(self, name):  # seek, tell, close, closed, fileno...
+        return getattr(self.f, name)
+
+    def read(self, n: int = -1):
+        if n is None or n < 0:
+            n = os.fstat(self.f.fileno()).st_size - self.f.tell()
+        throttle(n)
+        return self.f.read(n)
+
+    def write(self, data):
+        throttle(len(data))
+        return self.f.write(data)
+
+
+def limited_open(path: str, mode: str):
+    """open(), but reads and writes count against the disk limit."""
+    return Limited(open(path, mode))
+
+
+def calibrate_disk(folder: str, seconds: float = None):
+    """Use the disk at full speed for a few seconds to measure it, then hold this run to DISK_SHARE of that speed.
+    The data is fsync'ed, so the OS write cache does not count as disk speed."""
+    global DISK_LIMIT
+    seconds = DISK_SECONDS if seconds is None else seconds
+    os.makedirs(folder, exist_ok=True)
+    path, block = os.path.join(folder, "speed_test.tmp"), os.urandom(8 << 20)  # random data: some SSDs shrink zeros
+    print(f"💽 Measuring the disk for {seconds:g} s at full speed...", flush=True)
+    written, start = 0, time.time()
+    try:
+        with open(path, "wb") as f:  # shortcut: one measurement per launch, reads use the same limit as writes; upgrade if the two differ a lot
+            while True:
+                f.write(block)
+                f.flush()
+                os.fsync(f.fileno())
+                written += len(block)
+                if time.time() - start >= seconds:
+                    break
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+    speed = written / (time.time() - start)
+    DISK_LIMIT = multiprocessing.Array("d", [speed * DISK_SHARE, 0.0])
+    print(f"💽 Disk: {speed / 1e6:.0f} MB/s at full speed; this run uses {speed * DISK_SHARE / 1e6:.0f} MB/s", flush=True)
 
 
 def part_path(i: int, folder: str = None, ext: str = "bin") -> str:
@@ -145,7 +216,7 @@ def fetch_part(i: int):
         raise RuntimeError("Drive almost full, stopping.")
     raw = fetch_words(i)
     tmp = f"{part_path(i)}.{os.getpid()}.tmp"  # two downloads must not share a file
-    with open(tmp, "wb") as f:
+    with limited_open(tmp, "wb") as f:
         f.write(raw)
     os.replace(tmp, part_path(i))  # a part exists only if it is complete
 
@@ -165,7 +236,7 @@ def compress_part(i: int, folder: str):
     """Turn the plain digits file of part i into the compressed one (8 bytes per 19 digits)."""
     plain, packed = part_path(i, folder, "txt"), part_path(i, folder, "bin")
     tmp = f"{packed}.{os.getpid()}.tmp"
-    with open(plain, "rb") as src, open(tmp, "wb") as dst:
+    with limited_open(plain, "rb") as src, limited_open(tmp, "wb") as dst:
         while block := src.read(19 << 20):
             block = block.ljust(-(-len(block) // 19) * 19, b"0")  # the last word of a part is padded
             digits = np.frombuffer(block, np.uint8).reshape(-1, 19) - ord("0")
@@ -317,7 +388,7 @@ def find_all(data: bytes, needle, limit: int = 1, min_end: int = 0):
 def pieces(raw, plain, skip: int, digits: int):
     """Yield (index of its first digit, digits) of one part in pieces: from the plain file `plain`, else decoded from `raw`."""
     if plain:
-        with open(plain, "rb") as f:
+        with limited_open(plain, "rb") as f:
             f.seek(skip)
             first = skip
             while first < digits and (piece := f.read(min(CHUNK * 19, digits - first))):
@@ -346,14 +417,14 @@ def scan_part(job):
             final = part_path(i, folder, ext)
             tmp = f"{final}.{os.getpid()}.tmp"  # a part exists only if it is complete
             if ext == "bin":
-                with open(tmp, "wb") as f:
+                with limited_open(tmp, "wb") as f:
                     f.write(raw)
                 os.replace(tmp, final)
                 tmp = None
             else:
-                out = open(tmp, "wb")
+                out = limited_open(tmp, "wb")
     elif not saved[1]:
-        with open(saved[0], "rb") as f:
+        with limited_open(saved[0], "rb") as f:
             raw = f.read()
     # in pieces of CHUNK words: ~50 MB of RAM per worker instead of ~700 MB, and the pieces stay in the CPU cache longer
     edge, count, found, head, tail, done = edge_of(needle), 0, [], b"", b"", 0
@@ -378,9 +449,9 @@ def scan_part(job):
     return count, found, head, tail, done
 
 
-def init_worker(counter):
-    global DOWNLOADED
-    DOWNLOADED = counter
+def init_worker(counter, limit):
+    global DOWNLOADED, DISK_LIMIT
+    DOWNLOADED, DISK_LIMIT = counter, limit
 
 
 def in_order(pool, jobs):
@@ -430,7 +501,7 @@ def search(query, limit: int = 1):
     print(f"🔍 0/{len(jobs)} parts | {offset:,} digits | Found: {count:,} | 0.0 min", flush=True)  # the bar shows at once, the first part takes a while
     global DOWNLOADED
     DOWNLOADED = multiprocessing.Value("q", 0)
-    pool = ProcessPoolExecutor(SEARCHERS, initializer=init_worker, initargs=(DOWNLOADED,))
+    pool = ProcessPoolExecutor(SEARCHERS, initializer=init_worker, initargs=(DOWNLOADED, DISK_LIMIT))
     status = lambda i: print(f"🔍 {i}/{len(jobs)} parts | {offset:,} digits | Found: {count:,} | {(time.time() - start) / 60:.1f} min"
                              f" | {DOWNLOADED.value // 10**6:,} MB downloaded", flush=True)
     i = 0
@@ -485,12 +556,12 @@ def digits_at(position: int, length: int) -> str:
             count = -(-(inner + wanted) // 19)
             saved = part_file(i)
             if saved and saved[1]:
-                with open(saved[0], "rb") as f:
+                with limited_open(saved[0], "rb") as f:
                     f.seek(skip)
                     out += f.read(wanted)
             else:
                 if saved:
-                    with open(saved[0], "rb") as f:
+                    with limited_open(saved[0], "rb") as f:
                         f.seek(word * 8)
                         raw = f.read(count * 8)
                 else:
@@ -573,7 +644,7 @@ def compute_cached(n: int, folder: str, save: bool = True) -> bytes:
     """compute(), saved in the parts folder if `save`: a request for the same or fewer digits is just read back."""
     path = os.path.join(folder, "computed_pi.txt")
     if os.path.exists(path):
-        with open(path, "rb") as f:
+        with limited_open(path, "rb") as f:
             cached = f.read(n + 1)
         if len(cached) == n + 1:
             print("💾 Using saved digits, nothing to compute", flush=True)
@@ -582,7 +653,7 @@ def compute_cached(n: int, folder: str, save: bool = True) -> bytes:
     if not save:
         return digits
     os.makedirs(folder, exist_ok=True)
-    with open(path + ".tmp", "wb") as f:  # temp name, so a stopped run never leaves a half file
+    with limited_open(path + ".tmp", "wb") as f:  # temp name, so a stopped run never leaves a half file
         f.write(digits)
     os.replace(path + ".tmp", path)
     return digits
@@ -774,7 +845,7 @@ def auto(digits, seconds, allow, until=0, length=0):
     if digits is not None:
         if cached >= digits:
             print(f"🤖 Using the saved computed digits, searching {digits:,}", flush=True)
-            with open(path, "rb") as f:
+            with limited_open(path, "rb") as f:
                 return f.read(digits + 1)
         FIRST = digits
         if disk >= digits:
@@ -807,7 +878,7 @@ def auto(digits, seconds, allow, until=0, length=0):
         STREAM_PARTS = parts_for_digits(min(10**14, max(by_scan * 2, have))) if scan else 0
     if cached > disk and cached < (digits or float("inf")):  # the saved digits are searched in RAM, the parts only after them
         print(f"🤖 Saved digits ({cached:,}) first, then the parts", flush=True)
-        with open(path, "rb") as f:
+        with limited_open(path, "rb") as f:
             PREFIX = f.read(cached + 1)[1:]
     elif disk:
         print(f"🤖 Parts on disk ({disk:,} digits) first, then the rest", flush=True)
@@ -971,6 +1042,7 @@ def main():
     except (OSError, AttributeError, SyntaxError, re.error, ValueError) as e:
         parser.error(f"bad rule file: {e!r}")
 
+    calibrate_disk(PARTS_DIR)  # 5 s at full disk speed, then this run keeps to 90% of it
     real = args.words == ["real"]  # the whole of pi: nothing to download or scan
     computed = None
     if args.words[:1] == ["stream"]:
