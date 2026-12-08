@@ -65,6 +65,11 @@
 
   progress { width:100%; height:.5rem; accent-color:var(--cobalt) }
   #eta { font-size:.82rem; font-variant-numeric:tabular-nums }
+  #dash { display:grid; grid-template-columns:1fr 1fr; gap:.4rem; font-variant-numeric:tabular-nums }
+  .tile { border:1px solid var(--line); border-radius:6px; padding:.4rem .5rem; display:grid; gap:.1rem; align-content:start; font-size:.75rem; color:var(--muted); min-width:0 }
+  .tile b { font:700 1.15rem/1.2 var(--mono); color:var(--text); direction:ltr; text-align:right }
+  .tile svg { width:100%; height:28px; fill:none; stroke:var(--cobalt); stroke-width:1.5 }
+  .tile.wide { grid-column:1/-1 }
   #results { display:grid; gap:.6rem }
   .result { border:1px solid var(--line); border-radius:6px; padding:.6rem .7rem; display:grid; gap:.2rem }
   .result h2 { margin:0; font-size:.82rem; font-weight:600; color:var(--muted); overflow-wrap:anywhere }
@@ -178,6 +183,12 @@
     <progress id="bar" max="1" aria-label="התקדמות"></progress>
     <div id="eta" aria-live="polite"></div>
     <div id="left" class="dim"></div>
+    <div id="dash">
+      <div class="tile">קריאה מהדיסק<b id="diskSpeed"></b><svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polyline id="diskGraph" vector-effect="non-scaling-stroke"/></svg><span id="diskInfo"></span></div>
+      <div class="tile">הורדה<b id="netSpeed"></b><svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polyline id="netGraph" vector-effect="non-scaling-stroke"/></svg><span id="netInfo"></span></div>
+      <div class="tile wide">חישוב<b id="calcPct"></b><progress id="calcBar" max="100" value="0" aria-label="התקדמות החישוב"></progress><span id="calcInfo"></span></div>
+      <div class="tile wide">סה"כ נסרקו<b id="totalDigits"></b><span id="totalInfo"></span><span id="totalLeft"></span></div>
+    </div>
   </div>
   <div id="results" aria-live="polite"></div>
   <details id="logbox" hidden><summary>יומן מלא</summary><pre id="log"></pre></details>
@@ -491,26 +502,55 @@ async function showDisk() {
   } catch { $("disk").textContent = ""; }
 }
 
+let target = 0, samples = [];
+const clockText = secs => `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, "0")}`;
+function resetDash() {
+  samples = [];
+  for (const id of ["diskSpeed", "netSpeed", "calcPct", "totalDigits"]) $(id).textContent = "—";
+  for (const id of ["diskInfo", "netInfo", "calcInfo", "totalInfo", "totalLeft"]) $(id).textContent = "";
+  for (const id of ["diskGraph", "netGraph"]) $(id).setAttribute("points", "");
+  $("calcBar").value = 0;
+}
+function showDash(line) {  // one 🔍 status line of main.py
+  const num = re => +(re.exec(line)?.[1] ?? "0").replaceAll(",", "");
+  const [, done, total] = /(\d+)\/(\d+) parts/.exec(line), [, diskDone, diskTotal] = /(\d+)\/(\d+) disk/.exec(line) ?? [0, 0, 0];
+  const digits = num(/\| ([\d,]+) digits/), net = num(/([\d,]+) MB downloaded/), disk = num(/([\d,]+) MB read/), now = Date.now();
+  const last = samples.at(-1) ?? {now: runStart, net: 0, disk: 0, netRate: 0, diskRate: 0};
+  if (now - last.now >= 1000) {  // the counters start over when computing takes the lead: never a negative speed
+    samples.push({now, net, disk, netRate: Math.max(net - last.net, 0) / (now - last.now) * 1000, diskRate: Math.max(disk - last.disk, 0) / (now - last.now) * 1000});
+    samples = samples.slice(-60);
+  }
+  for (const [id, key] of [["diskGraph", "diskRate"], ["netGraph", "netRate"]]) {
+    const top = Math.max(1, ...samples.map(s => s[key]));
+    $(id).setAttribute("points", samples.map((s, i) => `${i / 59 * 100},${27 - s[key] / top * 26}`).join(" "));
+  }
+  $("diskSpeed").textContent = `${(samples.at(-1)?.diskRate ?? 0).toFixed(0)} MB/s`;
+  $("netSpeed").textContent = `${(samples.at(-1)?.netRate ?? 0).toFixed(1)} MB/s`;
+  $("diskInfo").textContent = `${disk.toLocaleString()} MB נקראו · ${diskDone}/${diskTotal} חלקים`;
+  $("netInfo").textContent = `${net.toLocaleString()} MB ירדו · ${done - diskDone} חלקים`;
+  const spent = (now - runStart) / 1000, rate = digits / Math.max(spent, 0.5), found = num(/Found: ([\d,]+)/);
+  $("totalDigits").textContent = digits.toLocaleString();
+  $("totalInfo").textContent = `נמצאו ${found.toLocaleString()} · ${Math.round(rate / 1e6).toLocaleString()} מיליון ספרות בשנייה · עברו ${clockText(spent)}`;
+  const goal = target || untilGoal * perMatch;  // with "number of matches" the end is only an estimate
+  if (!budget && goal) bar.value = untilGoal ? Math.min(found / untilGoal, 1) : Math.min(digits / goal, 1);
+  const left = budget ? Math.max(budget - spent, 0) : !digits ? null : untilGoal ? Math.max(untilGoal - found, 0) * perMatch / rate : target ? Math.max(target - digits, 0) / rate : null;
+  $("totalLeft").textContent = left === null ? "" : `נשאר: ${duration(left)}${untilGoal ? " (הערכה)" : ""}`;
+  eta.textContent = !budget && target ? `מחפש · ${Math.floor(Math.min(digits / target, 1) * 100)}% מתוך ${target.toLocaleString()} ספרות` : "מחפש…";
+}
 let phase = null, card = null, calc = null, budget = 0, runStart = 0, untilGoal = 0, perMatch = 1;
 const duration = secs => secs > 3.15e9 ? "לא ריאלי" : secs >= 86400 * 2 ? `כ-${Math.round(secs / 86400).toLocaleString()} ימים`
   : secs >= 3600 ? `כ-${(secs / 3600).toFixed(1)} שעות` : secs >= 60 ? `כ-${Math.round(secs / 60)} דקות` : `כ-${Math.max(Math.round(secs), 1)} שניות`;  // progress run the estimate is based on; result being filled
 function showLine(line) {
   let m;
+  if (/^🔍 \d+\/\d+ parts/u.test(line)) return showDash(line);
   if (m = line.match(/^(\S+)\s+(\d+)\/(\d+) parts/u)) {
     const [, icon, done, total] = m, now = Date.now();
     if (!phase || phase.key !== icon + total || +done < phase.done) phase = {key: icon + total, start: now, first: +done};
     phase.done = +done;
     if (!budget) bar.value = +total ? done / total : 1;  // with a time budget the bar is the clock instead; 0 parts: the first look already found enough
     const left = Math.round((now - phase.start) / (done - phase.first) * (total - done) / 1000);
-    eta.textContent = `${icon === "🔍" ? "מחפש" : "מוריד"} · ${+total ? Math.floor(100 * done / total) : 100}% (${done}/${total} חלקים)` +
-      (!budget && +done > phase.first && +done < +total ? ` · נשארו בערך ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} דקות` : "");
-    if (m = line.match(/Found: ([\d,]+)/)) eta.textContent += ` · נמצאו ${m[1]}`;
-    if (m = line.match(/([\d,]+) MB downloaded/)) eta.textContent += ` · ${m[1]} MB ירדו`;
-    if (untilGoal && m) {  // time to the wanted number of matches: matches come about every perMatch digits, at the speed measured so far
-      const scanned = +line.match(/\| ([\d,]+) digits/)[1].replaceAll(",", ""), found = +m[1].replaceAll(",", "");
-      const speed = scanned / Math.max((now - runStart) / 1000, 0.5), secs = Math.max(untilGoal - found, 0) * perMatch / speed;
-      eta.textContent = eta.textContent.replace(/ · נשארו.*?דקות/, "") + (found >= untilGoal ? "" : ` · צפי להגיע ל-${untilGoal}: ${duration(secs)} (הערכה)`);
-    }
+    eta.textContent = `מוריד · ${+total ? Math.floor(100 * done / total) : 100}% (${done}/${total} חלקים)` +
+      (+done > phase.first && +done < +total ? ` · נשארו ${duration(left)}` : "");
     return;
   }
   if (m = line.match(/^📏 (\d+)$/)) { wall.limit = Math.max(wall.limit, +m[1]); return; }
@@ -518,10 +558,9 @@ function showLine(line) {
     const now = Date.now(), pct = +m[1];
     if (!calc || pct < calc.pct) calc = {start: now, first: pct};
     calc.pct = pct;
-    bar.value = pct / 100;
-    const left = pct > calc.first ? Math.round((now - calc.start) / (pct - calc.first) * (100 - pct) / 1000) : null;
-    eta.textContent = `מחשב ספרות · ${Math.floor(pct)}%` +
-      (left === null ? "" : ` · נשארו בערך ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} דקות`);
+    const left = pct > calc.first ? (now - calc.start) / (pct - calc.first) * (100 - pct) / 1000 : null;
+    $("calcPct").textContent = pct.toFixed(1) + "%"; $("calcBar").value = pct;
+    if (left !== null) $("calcInfo").textContent = `נשארו ${duration(left)}`;
     return;
   }
   if (m = line.match(/^⏱ ([\d.]+) (\d+)$/)) {
@@ -571,7 +610,9 @@ function showLine(line) {
       : text;
     bar.removeAttribute("value");
   } else if (line.startsWith("🧮")) {
-    eta.textContent = "מחשב ספרות…"; bar.removeAttribute("value");
+    let n;
+    if (n = /Computing ([\d,]+) digits/.exec(line)) { $("calcPct").textContent = "0.0%"; $("calcInfo").textContent = `מחשב ${n[1]} ספרות`; }
+    else if (n = /got further: ([\d,]+)/.exec(line)) { $("calcPct").textContent = "100%"; $("calcBar").value = 100; $("calcInfo").textContent = `החישוב עקף: ${n[1]} ספרות`; }
   } else if (/^(❌|usage|Traceback|main\.py: error)|Error:|Drive almost full/.test(line)) {
     results.append(el("div", line, "result digits"));
   }
@@ -606,7 +647,7 @@ form.onsubmit = async event => {
   wall.limit = 0; wall.start = 1; wall.digits = "";  // the new search decides what may be shown
   $("run").disabled = true; $("stop").hidden = false;
   results.replaceChildren(); $("log").textContent = ""; $("logbox").hidden = false; clearFocus();
-  $("status").hidden = false; bar.removeAttribute("value"); eta.textContent = "מתחיל…"; phase = card = calc = null;
+  $("status").hidden = false; bar.removeAttribute("value"); eta.textContent = "מתחיל…"; phase = card = calc = null; resetDash(); target = !settings.real && +settings.digits > 0 ? +settings.digits : 0;
   let end = "";
   const began = Date.now();
   budget = !settings.real && +settings.seconds > 0 ? +settings.seconds : 0;
@@ -635,7 +676,9 @@ form.onsubmit = async event => {
     if (rest) showLine(rest);
     end = end.includes("finished") ? "הסתיים ✓" : "נעצר לפני הסוף. הפרטים ביומן המלא.";
   } catch (error) { end = "החיבור לשרת נותק: " + error; }
-  clearInterval(clock); $("left").textContent = "";
+  clearInterval(clock); $("left").textContent = ""; $("totalLeft").textContent = "";
+  if ($("calcPct").textContent === "—") $("calcInfo").textContent = "לא היה צורך בחישוב בחיפוש הזה";
+  else if ($("calcBar").value < 100) $("calcInfo").textContent = "נעצר: החיפוש הסתיים לפני החישוב";
   const secs = Math.round((Date.now() - began) / 100) / 10;
   end += ` · סה"כ ${secs >= 60 ? `${Math.floor(secs / 60)}:${String(Math.round(secs % 60)).padStart(2, "0")} דקות` : `${secs} שניות`}`;
   eta.textContent = end; bar.value = end.startsWith("הסתיים") ? 1 : 0;

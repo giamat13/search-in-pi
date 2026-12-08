@@ -1,5 +1,4 @@
 """Self-check: python test_main.py"""
-import multiprocessing
 import os
 import random
 import tempfile
@@ -9,6 +8,25 @@ import numpy as np
 
 import main
 import web
+
+
+def test_find_all_overlap():
+    assert main.find_all(b"1111", b"11", 5) == (3, [0, 1, 2])
+    assert main.find_all(b"121212", b"12", 2) == (3, [0, 2])
+
+
+def test_in_order_mixes_disk_and_net():
+    from concurrent.futures import ThreadPoolExecutor
+    real, started, workers, main.SEARCHERS = main.scan_part, [], main.SEARCHERS, 2
+    main.scan_part = lambda job: (started.append(job), time.sleep(0.01), job)[2]
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            jobs = list(range(40))
+            assert [r for r in main.in_order(pool, jobs, 30) if r is not None] == jobs
+        assert started.index(30) < started.index(29)  # downloading began before the disk was done
+    finally:
+        main.scan_part, main.SEARCHERS = real, workers
+
 
 if __name__ == "__main__":
     # tiny layout: 50 digits per source file, so each file is a 38-digit part and a 12-digit part
@@ -81,21 +99,5 @@ if __name__ == "__main__":
             raise AssertionError(bad)
         except ValueError:
             pass
+    test_in_order_mixes_disk_and_net()
     print("OK")
-
-
-def test_disk_limit():
-    with tempfile.TemporaryDirectory() as d:
-        main.calibrate_disk(d, seconds=0.2)  # measures with a test file, then deletes it
-        assert main.DISK_LIMIT[0] > 0 and os.listdir(d) == []
-    main.DISK_LIMIT = multiprocessing.Array("d", [1e6, 0.0])  # 1 MB/s: three 100 KB pieces take about 0.2 s
-    start = time.time()
-    for _ in range(3):
-        main.throttle(100_000)
-    assert time.time() - start >= 0.18
-    main.DISK_LIMIT = None
-
-
-def test_find_all_overlap():
-    assert main.find_all(b"1111", b"11", 5) == (3, [0, 1, 2])
-    assert main.find_all(b"121212", b"12", 2) == (3, [0, 2])

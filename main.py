@@ -46,7 +46,7 @@ PREFIX = b""  # digits after the point already in RAM; the parts are searched af
 GRID = 0  # --grid: digits per picture row; hits are then printed as 🖼 lines for the page to draw
 GRID_CONTEXT = 3  # --grid-context: picture rows to show above and below a hit
 FIRST = float("inf")  # --first: search only this many digits
-MORE = False  # auto: computed digits that held too few matches may be followed by fetched parts
+COMPUTE = 0  # auto: digits to compute while the disk and the net are searched; whichever reaches further wins
 UNTIL = 0  # --until: stop searching once this many matches were found (0 = search it all)
 PARTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "parts")
 FILE_DIGITS = 100_000_000_000  # digits in each source file
@@ -60,27 +60,11 @@ FINALS = str.maketrans("ךםןףץ", "כמנפצ")
 MAX_RETRIES = 10
 DOWNLOADS = 6
 SEARCHERS = max((os.cpu_count() or 2) - 2, 1)  # each needs about 150 MB of RAM; two cores left for the rest
-DOWNLOADED = None  # bytes downloaded by all search processes, shared (see init_worker); shown so a slow network does not look stuck
+DOWNLOADED = None  # [bytes downloaded, bytes read from disk] by all search processes, shared (see init_worker)
 PEEK_WORDS = 500_000  # 4 MB: the first look at pi when nothing is saved
 CHUNK = 1 << 20  # words decompressed and searched at a time by scan_part
-DISK_LIMIT = None  # shared by all processes: [bytes per second allowed, time the disk is free again]; None = no limit yet
-DISK_SECONDS = 5  # the disk is first used at full speed this long, to measure it (see calibrate_disk)
-DISK_SHARE = 0.9  # the rest of the run uses this share of that speed; the user keeps the other 10%
-
-
-def throttle(nbytes: int):
-    """Wait until `nbytes` more fit under the disk limit, across all processes. No limit before calibrate_disk."""
-    if DISK_LIMIT is None:
-        return
-    with DISK_LIMIT.get_lock():
-        now = time.time()
-        start = max(now, DISK_LIMIT[1])
-        DISK_LIMIT[1] = start + nbytes / DISK_LIMIT[0]
-    time.sleep(start - now)
-
-
-class Limited:
-    """A file whose reads and writes wait for the disk limit."""
+class Counted:
+    """A file whose reads are added to the shared counter."""
 
     def __init__(self, f):
         self.f = f
@@ -91,49 +75,19 @@ class Limited:
     def __exit__(self, *exc):
         self.f.close()
 
-    def __getattr__(self, name):  # seek, tell, close, closed, fileno...
+    def __getattr__(self, name):  # write, seek, close, closed...
         return getattr(self.f, name)
 
     def read(self, n: int = -1):
-        if n is None or n < 0:
-            n = os.fstat(self.f.fileno()).st_size - self.f.tell()
-        throttle(n)
-        return self.f.read(n)
-
-    def write(self, data):
-        throttle(len(data))
-        return self.f.write(data)
+        data = self.f.read(n)
+        if DOWNLOADED is not None:
+            with DOWNLOADED.get_lock():
+                DOWNLOADED[1] += len(data)
+        return data
 
 
-def limited_open(path: str, mode: str):
-    """open(), but reads and writes count against the disk limit."""
-    return Limited(open(path, mode))
-
-
-def calibrate_disk(folder: str, seconds: float = None):
-    """Use the disk at full speed for a few seconds to measure it, then hold this run to DISK_SHARE of that speed.
-    The data is fsync'ed, so the OS write cache does not count as disk speed."""
-    global DISK_LIMIT
-    seconds = DISK_SECONDS if seconds is None else seconds
-    os.makedirs(folder, exist_ok=True)
-    path, block = os.path.join(folder, "speed_test.tmp"), os.urandom(8 << 20)  # random data: some SSDs shrink zeros
-    print(f"💽 Measuring the disk for {seconds:g} s at full speed...", flush=True)
-    written, start = 0, time.time()
-    try:
-        with open(path, "wb") as f:  # shortcut: one measurement per launch, reads use the same limit as writes; upgrade if the two differ a lot
-            while True:
-                f.write(block)
-                f.flush()
-                os.fsync(f.fileno())
-                written += len(block)
-                if time.time() - start >= seconds:
-                    break
-    finally:
-        if os.path.exists(path):
-            os.remove(path)
-    speed = written / (time.time() - start)
-    DISK_LIMIT = multiprocessing.Array("d", [speed * DISK_SHARE, 0.0])
-    print(f"💽 Disk: {speed / 1e6:.0f} MB/s at full speed; this run uses {speed * DISK_SHARE / 1e6:.0f} MB/s", flush=True)
+def counted_open(path: str, mode: str):
+    return Counted(open(path, mode))
 
 
 def part_path(i: int, folder: str = None, ext: str = "bin") -> str:
@@ -197,7 +151,7 @@ def fetch_words(i: int, skip: int = 0, count: int = None) -> bytes:
                 chunks.append(chunk)
                 if DOWNLOADED is not None:
                     with DOWNLOADED.get_lock():
-                        DOWNLOADED.value += len(chunk)
+                        DOWNLOADED[0] += len(chunk)
             content = b"".join(chunks)
             if r.status_code != 206 or len(content) != count * 8:
                 raise requests.ConnectionError("Bad or truncated response")
@@ -216,7 +170,7 @@ def fetch_part(i: int):
         raise RuntimeError("Drive almost full, stopping.")
     raw = fetch_words(i)
     tmp = f"{part_path(i)}.{os.getpid()}.tmp"  # two downloads must not share a file
-    with limited_open(tmp, "wb") as f:
+    with counted_open(tmp, "wb") as f:
         f.write(raw)
     os.replace(tmp, part_path(i))  # a part exists only if it is complete
 
@@ -236,7 +190,7 @@ def compress_part(i: int, folder: str):
     """Turn the plain digits file of part i into the compressed one (8 bytes per 19 digits)."""
     plain, packed = part_path(i, folder, "txt"), part_path(i, folder, "bin")
     tmp = f"{packed}.{os.getpid()}.tmp"
-    with limited_open(plain, "rb") as src, limited_open(tmp, "wb") as dst:
+    with counted_open(plain, "rb") as src, counted_open(tmp, "wb") as dst:
         while block := src.read(19 << 20):
             block = block.ljust(-(-len(block) // 19) * 19, b"0")  # the last word of a part is padded
             digits = np.frombuffer(block, np.uint8).reshape(-1, 19) - ord("0")
@@ -388,7 +342,7 @@ def find_all(data: bytes, needle, limit: int = 1, min_end: int = 0):
 def pieces(raw, plain, skip: int, digits: int):
     """Yield (index of its first digit, digits) of one part in pieces: from the plain file `plain`, else decoded from `raw`."""
     if plain:
-        with limited_open(plain, "rb") as f:
+        with counted_open(plain, "rb") as f:
             f.seek(skip)
             first = skip
             while first < digits and (piece := f.read(min(CHUNK * 19, digits - first))):
@@ -417,14 +371,14 @@ def scan_part(job):
             final = part_path(i, folder, ext)
             tmp = f"{final}.{os.getpid()}.tmp"  # a part exists only if it is complete
             if ext == "bin":
-                with limited_open(tmp, "wb") as f:
+                with counted_open(tmp, "wb") as f:
                     f.write(raw)
                 os.replace(tmp, final)
                 tmp = None
             else:
-                out = limited_open(tmp, "wb")
+                out = counted_open(tmp, "wb")
     elif not saved[1]:
-        with limited_open(saved[0], "rb") as f:
+        with counted_open(saved[0], "rb") as f:
             raw = f.read()
     # in pieces of CHUNK words: ~50 MB of RAM per worker instead of ~700 MB, and the pieces stay in the CPU cache longer
     edge, count, found, head, tail, done = edge_of(needle), 0, [], b"", b"", 0
@@ -449,26 +403,35 @@ def scan_part(job):
     return count, found, head, tail, done
 
 
-def init_worker(counter, limit):
-    global DOWNLOADED, DISK_LIMIT
-    DOWNLOADED, DISK_LIMIT = counter, limit
+def init_worker(counter):
+    global DOWNLOADED
+    DOWNLOADED = counter
 
 
-def in_order(pool, jobs):
-    """Like pool.map, but only a few jobs are queued at a time (map queues all of them first: 422,000 parts stall it)."""
-    jobs, queued = iter(jobs), []
-    for job in itertools.islice(jobs, SEARCHERS * 3):
-        queued.append(pool.submit(scan_part, job))
-    while queued:
-        if not queued[0].done():
-            wait([queued[0]], timeout=2)
-            if not queued[0].done():
+def in_order(pool, jobs, split: int = 0):
+    """Like pool.map, but only a few jobs are queued at a time (map queues all of them first: 422,000 parts stall it).
+    jobs[:split] are on disk, the rest are downloaded: both run at once, results still come in the order of jobs."""
+    queued, nxt, disk, net = {}, 0, 0, split
+    while nxt < len(jobs):
+        while net < len(jobs):
+            if nxt < split:  # the disk is still being read: downloads get half of the workers
+                full = sum(not f.done() for k, f in queued.items() if k >= split) >= max(SEARCHERS // 2, 1)
+            else:
+                full = len(queued) >= SEARCHERS * 3
+            if full:
+                break
+            queued[net] = pool.submit(scan_part, jobs[net])
+            net += 1
+        while disk < split and disk - nxt < SEARCHERS * 2:
+            queued[disk] = pool.submit(scan_part, jobs[disk])
+            disk += 1
+        if not queued[nxt].done():
+            wait([queued[nxt]], timeout=2)
+            if not queued[nxt].done():
                 yield None  # still waiting for the next part: the caller shows that it is alive
                 continue
-        result = queued.pop(0).result()
-        for job in itertools.islice(jobs, 1):
-            queued.append(pool.submit(scan_part, job))
-        yield result
+        yield queued.pop(nxt).result()
+        nxt += 1
 
 
 def search(query, limit: int = 1):
@@ -477,12 +440,21 @@ def search(query, limit: int = 1):
     Position N is the Nth digit after the decimal point. PREFIX (computed digits saved earlier)
     is searched first in RAM and the parts only from where it ends.
     """
+    global PREFIX, COMPUTE, DOWNLOADED
     needle = query if isinstance(query, Rule) else query.encode()
     edge, start, shown = edge_of(needle), time.time(), 0
     prefix = PREFIX
+    computer = job = None
+    if COMPUTE > len(prefix):  # computed in its own process while the parts are read and downloaded
+        print(f"🧮 Computing {COMPUTE:,} digits meanwhile...", flush=True)
+        computer = multiprocessing.Pool(1)
+        job = computer.apply_async(compute_cached, (COMPUTE, PARTS_DIR, SAVE))
     if UNTIL and not prefix and parts_total() and not part_file(0):
         # nothing saved: a short word is usually in the first digits, so look at a small piece of part 0 before the big downloads
-        prefix = decompress(fetch_words(0, 0, PEEK_WORDS), PEEK_WORDS * 19)
+        try:
+            prefix = decompress(fetch_words(0, 0, PEEK_WORDS), PEEK_WORDS * 19)
+        except requests.RequestException:
+            pass  # no network: the computed digits can still answer
     count, found = find_all(prefix, needle, limit)
     found = [p + 1 for p in found]
     PARTIAL.update(count=count, found=list(found), digits=len(prefix))
@@ -499,14 +471,26 @@ def search(query, limit: int = 1):
     if UNTIL and count >= UNTIL:
         jobs = []  # the saved digits already hold as many as asked for
     print(f"🔍 0/{len(jobs)} parts | {offset:,} digits | Found: {count:,} | 0.0 min", flush=True)  # the bar shows at once, the first part takes a while
-    global DOWNLOADED
-    DOWNLOADED = multiprocessing.Value("q", 0)
-    pool = ProcessPoolExecutor(SEARCHERS, initializer=init_worker, initargs=(DOWNLOADED, DISK_LIMIT))
+    DOWNLOADED = multiprocessing.Array("q", 2)
+    pool = ProcessPoolExecutor(SEARCHERS, initializer=init_worker, initargs=(DOWNLOADED,))
     status = lambda i: print(f"🔍 {i}/{len(jobs)} parts | {offset:,} digits | Found: {count:,} | {(time.time() - start) / 60:.1f} min"
-                             f" | {DOWNLOADED.value // 10**6:,} MB downloaded", flush=True)
-    i = 0
+                             f" | {DOWNLOADED[0] // 10**6:,} MB downloaded | {DOWNLOADED[1] // 10**6:,} MB read"
+                             f" | {min(i, split)}/{split} disk", flush=True)
+    i, saved, further = 0, parts_on_disk() if USE_DISK else 0, None
+    split = sum(j[2] < saved for j in jobs)
+
+    def computed_further():  # the computed digits, once they reach past what was searched
+        if job and job.ready():
+            digits = job.get()[1:]
+            if FIRST < len(digits):
+                digits = digits[:FIRST]
+            if len(digits) > offset:
+                return digits
+
     try:
-        for result in in_order(pool, jobs):
+        for result in in_order(pool, jobs, split):
+            if further := computed_further():
+                break
             if result is None:
                 status(i)
                 continue
@@ -531,7 +515,14 @@ def search(query, limit: int = 1):
                 for child in multiprocessing.active_children():
                     child.kill()
                 break
+    except requests.RequestException as e:
+        print(f"⚠️  The network failed: {e}", flush=True)
+        if job and not (UNTIL and count >= UNTIL):
+            job.wait()
+            further = computed_further()
     finally:
+        if computer:
+            computer.terminate()
         pool.shutdown(wait=False, cancel_futures=True)
         if SAVE:
             time.sleep(0.2)  # killed workers leave half-written files behind
@@ -541,6 +532,12 @@ def search(query, limit: int = 1):
                         os.remove(os.path.join(PARTS_DIR, name))
                     except OSError:
                         pass
+    if further:  # start over: these digits from RAM, the parts only after them
+        print(f"🧮 Computing got further: {len(further):,} digits", flush=True)
+        for child in multiprocessing.active_children():
+            child.kill()
+        PREFIX, COMPUTE = further, 0
+        return search(query, limit)
     return count, found
 
 
@@ -556,12 +553,12 @@ def digits_at(position: int, length: int) -> str:
             count = -(-(inner + wanted) // 19)
             saved = part_file(i)
             if saved and saved[1]:
-                with limited_open(saved[0], "rb") as f:
+                with counted_open(saved[0], "rb") as f:
                     f.seek(skip)
                     out += f.read(wanted)
             else:
                 if saved:
-                    with limited_open(saved[0], "rb") as f:
+                    with counted_open(saved[0], "rb") as f:
                         f.seek(word * 8)
                         raw = f.read(count * 8)
                 else:
@@ -644,7 +641,7 @@ def compute_cached(n: int, folder: str, save: bool = True) -> bytes:
     """compute(), saved in the parts folder if `save`: a request for the same or fewer digits is just read back."""
     path = os.path.join(folder, "computed_pi.txt")
     if os.path.exists(path):
-        with limited_open(path, "rb") as f:
+        with counted_open(path, "rb") as f:
             cached = f.read(n + 1)
         if len(cached) == n + 1:
             print("💾 Using saved digits, nothing to compute", flush=True)
@@ -653,7 +650,7 @@ def compute_cached(n: int, folder: str, save: bool = True) -> bytes:
     if not save:
         return digits
     os.makedirs(folder, exist_ok=True)
-    with limited_open(path + ".tmp", "wb") as f:  # temp name, so a stopped run never leaves a half file
+    with counted_open(path + ".tmp", "wb") as f:  # temp name, so a stopped run never leaves a half file
         f.write(digits)
     os.replace(path + ".tmp", path)
     return digits
@@ -673,30 +670,6 @@ def parts_for_digits(n: int) -> int:
     while total < n:
         total, count = total + part_info(count)[3], count + 1
     return count
-
-
-def measure_scan(timeout: float = 60):
-    """Returns (stream bytes/s, network plus decoding, with SEARCHERS parallel workers; local decode bytes/s)."""
-    start, got = time.time(), {}
-
-    def get(i):
-        try:
-            got[i] = fetch_words(i, 0, 100_000)
-        except Exception:
-            pass
-    threads = [threading.Thread(target=get, args=(i,), daemon=True) for i in range(SEARCHERS)]  # stream mode downloads in parallel too
-    for t in threads:
-        t.start()
-    for t in threads:  # a slow or dead network must not eat the time budget: give up after `timeout`
-        t.join(max(start + timeout - time.time(), 0))
-    samples = list(got.values())
-    if not samples:
-        return None
-    net = sum(map(len, samples)) / (time.time() - start)
-    start = time.time()
-    find_all(decompress(samples[0], 100_000 * 19), b"0123456789")
-    decode = len(samples[0]) / (time.time() - start) * SEARCHERS  # SEARCHERS processes decode at once
-    return 1 / (1 / net + 1 / decode), decode
 
 
 def measure_compute():
@@ -756,132 +729,51 @@ def cached_measure(name, measure, max_age=3600):
 
 
 def auto(digits, seconds, allow, until=0, length=0):
-    """Search with the sources in `allow` (ready, compute), the fastest way.
-    `digits`: search that many digits. `seconds`: search as many as fit in that many seconds in total,
-    measuring included; the run is stopped at the end of them, whatever it is doing. Neither: what
-    is already there (saved computed digits, parts on disk) with no further work.
-    Returns the computed digits if they are what to search (else None, with PREFIX/FIRST/STREAM_PARTS set)."""
-    global FIRST, STREAM_PARTS, PREFIX, USE_DISK, SAVE, MORE
+    """Search with every source in `allow` (ready, compute) at once: the disk, the net and computing.
+    `digits`: search that many digits. `seconds`: as many as are reached in that many seconds in total;
+    the run is stopped at the end of them, whatever it is doing. `until`: until that many matches.
+    None of them: what is already there (saved computed digits, parts on disk) with no further work.
+    Returns the computed digits if they are all there is to search (else None, with the globals set)."""
+    global FIRST, STREAM_PARTS, PREFIX, USE_DISK, COMPUTE
     USE_DISK = "ready" in allow
     cached = cached_digits() if USE_DISK else 0
     disk = disk_digits() if USE_DISK else 0
     have = max(cached, disk)  # digits that need no work at all
-    scan = USE_DISK  # ready digits: the saved ones, and the rest fetched from the net (and saved if SAVE)
     path = os.path.join(PARTS_DIR, "computed_pi.txt")
-    speed = decode = cpu = n0 = None
-    by_scan = 0
+    target = digits or 0  # how far computing should aim
     if seconds is not None:
         arm_deadline(seconds)
-        print("🤖 Measuring the network and this PC...", flush=True)
-        if scan:
-            measured = cached_measure(f"scan{SEARCHERS}", lambda: measure_scan(max(seconds * 0.2, 1)))  # at most a fifth of the budget
-            if measured is None:
-                print("🤖 The network is too slow to use here; searching what is saved", flush=True)
-                scan = False
-            else:
-                speed, decode = measured
         if "compute" in allow:
             cpu, n0 = cached_measure("compute", measure_compute)
-        left = max(DEADLINE - time.time(), 0)
-        by_scan = by_compute = 0
-        if scan:
-            latency = SEARCHERS * PART_WORDS * 8 / decode  # nothing counts until the first parts, read side by side, are done
-            def scan_seconds(n):  # what is saved is searched at the decode speed, the rest streamed
-                return min(n, have) / 19 * 8 / decode + max(n - have, 0) / 19 * 8 / speed
-            lo, hi = 0, 10**14
-            while hi - lo > 1000:
-                mid = (lo + hi) // 2
-                lo, hi = (mid, hi) if scan_seconds(mid) <= left - latency else (lo, mid)
-            by_scan = lo
-        if cpu:
+            left = max(DEADLINE - time.time(), 0)
             lo, hi = n0, MAX_COMPUTE
             while hi - lo > 1000:
                 mid = (lo + hi) // 2
                 lo, hi = (mid, hi) if compute_seconds(mid, cpu, n0) <= left * 0.85 else (lo, mid)
-            by_compute = lo if compute_seconds(lo, cpu, n0) <= left * 0.85 else 0
-        if by_compute > (by_scan if scan else have):  # scan: what is saved counts only as far as time reaches
-            print(f"🤖 Computing {by_compute:,} digits fits best in {left:.0f} s", flush=True)
-            return prepare(["compute", str(by_compute)])
-        digits = None  # scan as far as the time reaches
-        print(f"🤖 Searching as far as {seconds:g} s reach", flush=True)
+            target = lo if compute_seconds(lo, cpu, n0) <= left * 0.85 else 0
     elif until:
         # matches of a k-digit query come about every 10^k digits; 3x that holds `until` of them 95% of the time
-        need = min(3 * until * 10**length, 10**14) if length else 10**14
-        if need <= have:
-            print(f"🤖 Likely within the {have:,} saved digits, searching them first", flush=True)
-        compute_s = scan_s = float("inf")
-        if "compute" in allow and need <= MAX_COMPUTE and need > have:
-            cpu, n0 = cached_measure("compute", measure_compute)
-            compute_s = compute_seconds(need, cpu, n0)
-        if scan and need > have:
-            measured = cached_measure(f"scan{SEARCHERS}", measure_scan)
-            if measured is None:
-                scan = False
-            else:
-                speed, decode = measured
-                scan_s = have / 19 * 8 / decode + (need - have) / 19 * 8 / speed
-        if compute_s < scan_s:
-            MORE = USE_DISK
-            print(f"🤖 Computing {need:,} digits (about {compute_s / 60:.0f} min) is faster than scanning (about {scan_s / 60:.0f} min)", flush=True)
-            return prepare(["compute", str(need)])
-        if scan:  # all the parts, in order, stopping at the last needed
-            if need > have:
-                print(f"🤖 Scanning is fastest: about {scan_s / 60:.0f} min to {need:,} digits", flush=True)
-            by_scan = 10**14
-        elif need > have and "compute" in allow:  # computing is the only way further
-            n = min(need, MAX_COMPUTE)
-            cpu, n0 = cached_measure("compute", measure_compute)
-            print(f"🤖 Computing {n:,} digits, about {compute_seconds(n, cpu, n0) / 60:.0f} min", flush=True)
-            return prepare(["compute", str(n)])
-        else:
-            digits = have
-            if not digits:
-                sys.exit("❌ Nothing saved to search. Allow ready or compute.")
+        target = min(3 * until * 10**length, MAX_COMPUTE) if length else MAX_COMPUTE
     elif digits is None:
         digits = have
         if not digits:
             sys.exit("❌ Nothing saved to search. Give a number of digits or seconds, or allow download, stream or compute.")
 
-    if digits is not None:
-        if cached >= digits:
-            print(f"🤖 Using the saved computed digits, searching {digits:,}", flush=True)
-            with limited_open(path, "rb") as f:
-                return f.read(digits + 1)
-        FIRST = digits
-        if disk >= digits:
-            print(f"🤖 Using the parts on disk, searching {digits:,} digits", flush=True)
-            return None
-        if scan and speed is None:
-            print("🤖 Measuring the network and this PC...", flush=True)
-            measured = cached_measure(f"scan{SEARCHERS}", measure_scan)
-            if measured is None:
-                scan = False
-            else:
-                speed, decode = measured
-        if "compute" in allow and cpu is None and digits <= MAX_COMPUTE:
-            cpu, n0 = cached_measure("compute", measure_compute)
-        stream_s = (digits - have) / 19 * 8 / speed if scan else float("inf")
-        compute_s = compute_seconds(digits, cpu, n0) if cpu else float("inf")
-        if stream_s == compute_s == float("inf"):
-            print(f"🤖 Nothing allowed can reach {digits:,} digits; searching the {have:,} that are saved", flush=True)
-            if not have:
-                sys.exit("❌ Nothing saved and no allowed source can produce the digits.")
-            FIRST = have
-            digits = have
-        else:
-            print(f"🤖 Estimate for {digits:,} digits: scan the rest {stream_s:.0f} s, compute all {compute_s:.0f} s", flush=True)
-            if compute_s < stream_s:
-                print("🤖 Computing (faster here)", flush=True)
-                return prepare(["compute", str(digits)])
-            STREAM_PARTS = parts_for_digits(digits)
-    else:
-        STREAM_PARTS = parts_for_digits(min(10**14, max(by_scan * 2, have))) if scan else 0
-    if cached > disk and cached < (digits or float("inf")):  # the saved digits are searched in RAM, the parts only after them
-        print(f"🤖 Saved digits ({cached:,}) first, then the parts", flush=True)
-        with limited_open(path, "rb") as f:
+    if digits is not None and cached >= digits:
+        print(f"🤖 Using the saved computed digits, searching {digits:,}", flush=True)
+        with counted_open(path, "rb") as f:
+            return f.read(digits + 1)
+    if not USE_DISK:  # computing is the only source
+        if not target:
+            sys.exit("❌ Nothing can be computed in this time. Allow ready or give more seconds.")
+        return prepare(["compute", str(target)])
+    FIRST = digits or float("inf")
+    STREAM_PARTS = parts_for_digits(digits or 10**14)
+    COMPUTE = min(target, MAX_COMPUTE) if "compute" in allow else 0  # also when the disk reaches that far: all sources run at once
+    print("🤖 Using the disk, the network and computing at once" if COMPUTE else "🤖 Using the saved digits, then the network", flush=True)
+    if cached > disk:  # the saved digits are searched in RAM, the parts only after them
+        with counted_open(path, "rb") as f:
             PREFIX = f.read(cached + 1)[1:]
-    elif disk:
-        print(f"🤖 Parts on disk ({disk:,} digits) first, then the rest", flush=True)
     return None
 
 
@@ -947,20 +839,10 @@ def run_query(query, computed, real: bool, show: int, context: int):
     limit = max(show, UNTIL, 1)
     PARTIAL.clear()
     PARTIAL["label"] = label
-    global PREFIX, STREAM_PARTS
     if computed:
         decimals = computed[1:]
         count, found = find_all(decimals, needle, limit)
         found = [p + 1 for p in found]
-        if MORE and UNTIL and count < UNTIL:  # the computed digits ran out: go on with the parts (downloaded as needed), after them
-            print(f"🤖 Only {count:,} in the {len(decimals):,} computed digits, going on with the parts", flush=True)
-            old = PREFIX, STREAM_PARTS
-            PREFIX, STREAM_PARTS, computed = decimals, parts_for_digits(10**14), None
-            try:
-                count, found = search(needle if rule else query, limit)
-            finally:
-                PREFIX, STREAM_PARTS = old
-            PARTIAL["digits"] = max(PARTIAL.get("digits", 0), len(decimals))
     else:
         count, found = search(needle if rule else query, limit)
     where = f" First at position {found[0]:,} after the decimal point." if found else ""
@@ -1042,7 +924,6 @@ def main():
     except (OSError, AttributeError, SyntaxError, re.error, ValueError) as e:
         parser.error(f"bad rule file: {e!r}")
 
-    calibrate_disk(PARTS_DIR)  # 5 s at full disk speed, then this run keeps to 90% of it
     real = args.words == ["real"]  # the whole of pi: nothing to download or scan
     computed = None
     if args.words[:1] == ["stream"]:
