@@ -503,7 +503,7 @@ async function showDisk() {
   } catch { $("disk").textContent = ""; }
 }
 
-let target = 0, samples = [], point = "", stopped = null, again = null;  // point: where the run got to
+let target = 0, samples = [], point = "", stopped = null, resumeFrom = null;  // point: where the run got to
 const clockText = secs => `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, "0")}`;
 function resetDash() {
   samples = [];
@@ -621,11 +621,11 @@ function showLine(line) {
 }
 
 $("stop").onclick = () => post("/stop", {});
-$("resume").onclick = () => { again = stopped; form.requestSubmit(); };
+$("resume").onclick = () => { resumeFrom = stopped; form.requestSubmit(); };
 form.onsubmit = async event => {
   event.preventDefault();
-  const from = again, raw = from?.raw ?? Object.fromEntries(new FormData(form)), settings = {...raw};
-  again = null; point = from?.point ?? ""; $("resume").hidden = true;
+  const from = resumeFrom, raw = from?.raw ?? Object.fromEntries(new FormData(form)), settings = {...raw};
+  resumeFrom = null; point = from?.point ?? ""; $("resume").hidden = true;
   if (point && !/\s/.test(settings.search.trim())) settings.resume = point;  // several queries start over
   if (!settings.real && !limits.some(box => box.value)) {  // one of digits, seconds, matches is a must
     $("limitHint").style.cssText = "color:#c8372d;font-weight:700"; $("sources").open = true; limits[0].focus();
