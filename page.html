@@ -183,6 +183,7 @@
     <progress id="bar" max="1" aria-label="התקדמות"></progress>
     <div id="eta" aria-live="polite"></div>
     <div id="left" class="dim"></div>
+    <button type="button" id="resume" hidden>המשך</button>
     <div id="dash">
       <div class="tile">קריאה מהדיסק<b id="diskSpeed"></b><svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polyline id="diskGraph" vector-effect="non-scaling-stroke"/></svg><span id="diskInfo"></span></div>
       <div class="tile">הורדה<b id="netSpeed"></b><svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polyline id="netGraph" vector-effect="non-scaling-stroke"/></svg><span id="netInfo"></span></div>
@@ -502,7 +503,7 @@ async function showDisk() {
   } catch { $("disk").textContent = ""; }
 }
 
-let target = 0, samples = [];
+let target = 0, samples = [], point = "", stopped = null, again = null;  // point: where the run got to
 const clockText = secs => `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, "0")}`;
 function resetDash() {
   samples = [];
@@ -535,6 +536,7 @@ function showDash(line) {  // one 🔍 status line of main.py
   if (!budget && goal) bar.value = untilGoal ? Math.min(found / untilGoal, 1) : Math.min(digits / goal, 1);
   const left = budget ? Math.max(budget - spent, 0) : !digits ? null : untilGoal ? Math.max(untilGoal - found, 0) * perMatch / rate : target ? Math.max(target - digits, 0) / rate : null;
   $("totalLeft").textContent = left === null ? "" : `נשאר: ${duration(left)}${untilGoal ? " (הערכה)" : ""}`;
+  if (digits) point = `${digits}:${found}:${(/\| at ([\d ]+)/.exec(line)?.[1] ?? "").trim().replaceAll(" ", ",")}`;
   eta.textContent = !budget && target ? `מחפש · ${Math.floor(Math.min(digits / target, 1) * 100)}% מתוך ${target.toLocaleString()} ספרות` : "מחפש…";
 }
 let phase = null, card = null, calc = null, budget = 0, runStart = 0, untilGoal = 0, perMatch = 1;
@@ -619,9 +621,12 @@ function showLine(line) {
 }
 
 $("stop").onclick = () => post("/stop", {});
+$("resume").onclick = () => { again = stopped; form.requestSubmit(); };
 form.onsubmit = async event => {
   event.preventDefault();
-  const settings = Object.fromEntries(new FormData(form));
+  const from = again, raw = from?.raw ?? Object.fromEntries(new FormData(form)), settings = {...raw};
+  again = null; point = from?.point ?? ""; $("resume").hidden = true;
+  if (point && !/\s/.test(settings.search.trim())) settings.resume = point;  // several queries start over
   if (!settings.real && !limits.some(box => box.value)) {  // one of digits, seconds, matches is a must
     $("limitHint").style.cssText = "color:#c8372d;font-weight:700"; $("sources").open = true; limits[0].focus();
     return;
@@ -683,6 +688,7 @@ form.onsubmit = async event => {
   end += ` · סה"כ ${secs >= 60 ? `${Math.floor(secs / 60)}:${String(Math.round(secs % 60)).padStart(2, "0")} דקות` : `${secs} שניות`}`;
   eta.textContent = end; bar.value = end.startsWith("הסתיים") ? 1 : 0;
   $("run").disabled = false; $("stop").hidden = true;
+  stopped = {raw, point}; $("resume").hidden = end.startsWith("הסתיים");
   showDisk(); load();  // the disk may hold more digits now
   const first = results.querySelector(".hit"); if (first) first.click();  // show the first hit on the wall
 };

@@ -43,6 +43,12 @@ if __name__ == "__main__":
             assert main.search(q, 5) == (len(hits), hits[:5]), q
         assert main.digits_at(30, 40) == digits[29:69] and main.digits_at(95, 20) == digits[94:]
         assert main.parts_total() == 4
+        for q in ["0", "010", digits[30:60]]:  # resumed after part 0 gives the same answer as from the start
+            before = [p + 1 for p in range(38) if digits[:38].startswith(q, p)]
+            full = main.search(q, 5)
+            main.RESUME = 38, len(before), before[:5]
+            assert main.search(q, 5) == full, q
+            main.RESUME = None
         # the same parts as plain digits (.txt) read back the same, mixed with compressed ones
         for i in (0, 1, 3):
             _, first, words, n = main.part_info(i)

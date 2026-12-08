@@ -1,6 +1,7 @@
 """Web page for main.py:  python web.py  (then it opens http://127.0.0.1:8314)"""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -69,6 +70,10 @@ def build_args(s: dict) -> list:
     for name, kind in (("grid", int), ("grid_context", int), ("first", int), ("show", int), ("context", int), ("workers", int), ("downloads", int), ("keep_free", float), ("budget", float)):
         if (value := number(name, kind)) is not None:
             args.append(f"--{name.replace('_', '-')}={value}")
+    if resume := str(s.get("resume", "")):
+        if not re.fullmatch(r"\d+:\d+:[\d,]*", resume):
+            raise ValueError("Bad resume point")
+        args.append(f"--resume={resume}")
     if s.get("save"):
         args.append("--save")
     if folder := str(s.get("dir", "")).strip():

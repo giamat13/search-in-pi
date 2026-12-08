@@ -41,6 +41,7 @@ USE_DISK = True  # may the parts already on disk be used?
 SAVE = False  # save what is fetched or computed while searching (--save)
 DEADLINE = None  # auto --seconds: the time the whole run must end
 OVERHEAD = 0.4  # seconds for starting up and stopping, inside the budget
+RESUME = None  # --resume: (digits already searched, matches in them, their first positions)
 PARTIAL = {}  # the search in progress: label, count, found, digits (printed if time runs out)
 PREFIX = b""  # digits after the point already in RAM; the parts are searched after them
 GRID = 0  # --grid: digits per picture row; hits are then printed as 🖼 lines for the page to draw
@@ -448,8 +449,8 @@ def search(query, limit: int = 1):
     if COMPUTE > len(prefix):  # computed in its own process while the parts are read and downloaded
         print(f"🧮 Computing {COMPUTE:,} digits meanwhile...", flush=True)
         computer = multiprocessing.Pool(1)
-        job = computer.apply_async(compute_cached, (COMPUTE, PARTS_DIR, SAVE))
-    if UNTIL and not prefix and parts_total() and not part_file(0):
+        job = computer.apply_async(compute_cached, (COMPUTE, PARTS_DIR))
+    if UNTIL and not prefix and not RESUME and parts_total() and not part_file(0):
         # nothing saved: a short word is usually in the first digits, so look at a small piece of part 0 before the big downloads
         try:
             prefix = decompress(fetch_words(0, 0, PEEK_WORDS), PEEK_WORDS * 19)
@@ -459,6 +460,10 @@ def search(query, limit: int = 1):
     found = [p + 1 for p in found]
     PARTIAL.update(count=count, found=list(found), digits=len(prefix))
     offset, tail = len(prefix), prefix[max(len(prefix) - edge, 0):]
+    if RESUME and RESUME[0] > offset:  # go on from where a stopped run got to
+        offset, count, found = RESUME[0], RESUME[1], RESUME[2][:limit]
+        tail = digits_at(offset - edge + 1, edge).encode() if 0 < edge <= offset else b""
+        PARTIAL.update(count=count, found=list(found), digits=offset)
     jobs, part_start = [], 0
     for i in range(parts_total()):
         size = part_info(i)[3]
@@ -475,7 +480,7 @@ def search(query, limit: int = 1):
     pool = ProcessPoolExecutor(SEARCHERS, initializer=init_worker, initargs=(DOWNLOADED,))
     status = lambda i: print(f"🔍 {i}/{len(jobs)} parts | {offset:,} digits | Found: {count:,} | {(time.time() - start) / 60:.1f} min"
                              f" | {DOWNLOADED[0] // 10**6:,} MB downloaded | {DOWNLOADED[1] // 10**6:,} MB read"
-                             f" | {min(i, split)}/{split} disk", flush=True)
+                             f" | {min(i, split)}/{split} disk | at {' '.join(map(str, found[:100]))}", flush=True)  # shortcut: a resumed run keeps 100 positions
     i, saved, further = 0, parts_on_disk() if USE_DISK else 0, None
     split = sum(j[2] < saved for j in jobs)
 
@@ -637,8 +642,8 @@ def compute(n: int) -> bytes:
     return str(q * 426880 * root // t)[:n + 1].encode()
 
 
-def compute_cached(n: int, folder: str, save: bool = True) -> bytes:
-    """compute(), saved in the parts folder if `save`: a request for the same or fewer digits is just read back."""
+def compute_cached(n: int, folder: str) -> bytes:
+    """compute(), always saved in the parts folder: a request for the same or fewer digits is just read back."""
     path = os.path.join(folder, "computed_pi.txt")
     if os.path.exists(path):
         with counted_open(path, "rb") as f:
@@ -647,8 +652,6 @@ def compute_cached(n: int, folder: str, save: bool = True) -> bytes:
             print("💾 Using saved digits, nothing to compute", flush=True)
             return cached
     digits = compute(n)
-    if not save:
-        return digits
     os.makedirs(folder, exist_ok=True)
     with counted_open(path + ".tmp", "wb") as f:  # temp name, so a stopped run never leaves a half file
         f.write(digits)
@@ -797,7 +800,7 @@ def prepare(args):
     print(f"🧮 Computing {n:,} digits...", flush=True)
     start = time.time()
     with ProcessPoolExecutor(1) as pool:  # its own process, so the download keeps running
-        job = pool.submit(compute_cached, n, PARTS_DIR, SAVE)
+        job = pool.submit(compute_cached, n, PARTS_DIR)
         if gigabytes is not None:
             download(gigabytes)
         computed = job.result()
@@ -902,6 +905,7 @@ def main():
     parser.add_argument("--save", action="store_true", help="keep what is fetched or computed while searching, and reuse it next time")
     parser.add_argument("--budget", type=float, metavar="GB", help="with --save: keep at most this many GB; when over it the most advanced parts are compressed, then dropped (default: use the drive until --keep-free is left)")
     parser.add_argument("--keep-free", type=float, default=MIN_FREE / 1024**3, metavar="GB", help="stop downloading below this free space (default %(default)s)")
+    parser.add_argument("--resume", metavar="DIGITS:COUNT:POSITIONS", help="go on after a stopped search of one query (the web page's continue button)")
     args = parser.parse_intermixed_args()
     if min(args.workers, args.downloads) < 1 or min(args.show, args.context, args.keep_free, args.budget or 0) < 0:
         parser.error("--workers and --downloads start at 1, the other numbers at 0")
@@ -915,6 +919,10 @@ def main():
             parser.error("--first starts at 1")
         FIRST = args.first
     show = args.show or int(args.context > 0)
+    if args.resume:
+        global RESUME
+        digits, count, positions = args.resume.split(":")
+        RESUME = int(digits), int(count), [int(p) for p in positions.split(",") if p]
     if args.bw is not None and not re.fullmatch("[01]+", args.bw):
         parser.error("--bw is only 0s and 1s")
     try:
