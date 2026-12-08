@@ -28,6 +28,16 @@ def test_in_order_mixes_disk_and_net():
         main.scan_part, main.SEARCHERS = real, workers
 
 
+def test_impact_file():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        os.environ["PI_IMPACT"] = os.path.join(d, "impact.flag")
+        assert main.impact() == 100  # no file: normal
+        open(os.environ["PI_IMPACT"], "w").write("40")
+        assert main.impact() == 40  # the slider's value, read again on every call
+    del os.environ["PI_IMPACT"]
+
+
 if __name__ == "__main__":
     # tiny layout: 50 digits per source file, so each file is a 38-digit part and a 12-digit part
     main.FILE_DIGITS, main.PART_WORDS = 50, 2
@@ -84,7 +94,7 @@ if __name__ == "__main__":
     assert main.compute(761) == pi[:762]  # truncated, not rounded up before the six 9s
     assert main.to_digits("0042") == "0042" and main.to_digits("Abz") == "010226"
     assert main.to_digits("שלום") == "21120613" and main.to_digits("a1") == "011" and main.to_digits("--x") is None
-    assert web.build_args({"stream": "2", "search": "שלום"}) == ["stream", "2.0", "--search", "שלום"]
+    assert web.build_args({"stream": "2", "search": "שלום"}) == ["stream", "2.0", "--save", "--search", "שלום"]
     assert web.build_args({"auto": "on", "allow": "ready", "until": "3", "save": "on", "budget": "50"}) == ["auto", "--allow=ready", "--until=3", "--budget=50.0", "--save"]
     calls = []
     main.download = calls.append
@@ -97,8 +107,8 @@ if __name__ == "__main__":
         calls.clear()
         assert main.prepare(["compute", "100"]) == pi[:101] and calls == []
         assert main.prepare(["2"]) is None and calls == [2.0]
-    assert web.build_args({"gb": "1", "compute": "5", "show": "2", "search": "12 3"}) == ["1.0", "compute", "5", "--show=2", "--search", "12", "3"]
-    assert web.build_args({"real": "on", "gb": "9"}) == ["real"]
+    assert web.build_args({"gb": "1", "compute": "5", "show": "2", "search": "12 3"}) == ["1.0", "compute", "5", "--show=2", "--save", "--search", "12", "3"]
+    assert web.build_args({"real": "on", "gb": "9"}) == ["real", "--save"]
     for bad in ({"search": "--help"}, {"gb": "x"}, {"workers": "1.5"}, {"stream": "1", "gb": "1"}):
         try:
             web.build_args(bad)
@@ -106,4 +116,5 @@ if __name__ == "__main__":
         except ValueError:
             pass
     test_in_order_mixes_disk_and_net()
+    test_impact_file()
     print("OK")

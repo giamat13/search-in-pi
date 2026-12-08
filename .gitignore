@@ -3,4 +3,4 @@ parts/
 __pycache__/
 .agent-dashboard/
 
-low.flag
+impact.flag

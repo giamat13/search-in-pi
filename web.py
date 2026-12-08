@@ -17,14 +17,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 busy = threading.Lock()  # one job at a time: two would write the same parts
 process = None
-LOW_FLAG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "low.flag")  # exists while low impact is on
+IMPACT_FLAG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "impact.flag")  # the slider, read by the search while it runs
 
 
-def set_low(on: bool):
-    if on:
-        open(LOW_FLAG, "w").close()
-    elif os.path.exists(LOW_FLAG):
-        os.remove(LOW_FLAG)
+def set_impact(percent: int):
+    with open(IMPACT_FLAG, "w") as f:
+        f.write(str(percent))
+
+
+def impact_percent(value) -> int:
+    """The slider's value as a percent from 1 to 100 (ValueError or TypeError for junk)."""
+    return min(max(int(value), 1), 100)
 
 
 
@@ -82,8 +85,7 @@ def build_args(s: dict) -> list:
         if not re.fullmatch(r"\d+:\d+:[\d,]*", resume):
             raise ValueError("Bad resume point")
         args.append(f"--resume={resume}")
-    if s.get("save"):
-        args.append("--save")
+    args.append("--save")  # every search keeps the parts it finished, also when stopped
     if folder := str(s.get("dir", "")).strip():
         args.append(f"--dir={folder}")
     if bits := str(s.get("bw", "")).strip():
@@ -142,14 +144,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/stop":
             kill()
             return self.reply(200, "Stopped")
-        if self.path == "/low":
-            set_low(self.rfile.read(int(self.headers["Content-Length"])) == b'{"on":true}')
+        if self.path == "/impact":
+            try:
+                set_impact(impact_percent(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["impact"]))
+            except (ValueError, KeyError, TypeError) as e:
+                return self.reply(400, f"❌ {e}")
             return self.reply(200, "OK")
         if self.path != "/run":
             return self.reply(404, "Not found")
         try:
             settings = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             args = build_args(settings)
+            set_impact(impact_percent(settings.get("impact", 100)))
         except (ValueError, TypeError, AttributeError) as e:
             return self.reply(400, f"❌ {e}")
         if not busy.acquire(blocking=False):  # an old run (a closed tab, a reload): the newest request replaces it
@@ -157,7 +163,6 @@ class Handler(BaseHTTPRequestHandler):
             if not busy.acquire(timeout=10):
                 return self.reply(409, "❌ A job is already running")
         try:
-            set_low(bool(settings.get("low")))
             self.run_job(args)
         finally:
             kill()  # also when the browser tab was closed
@@ -168,7 +173,7 @@ class Handler(BaseHTTPRequestHandler):
         process = subprocess.Popen(
             [sys.executable, "-u", os.path.join(HERE, "main.py"), *args],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            env={**os.environ, "PYTHONIOENCODING": "utf-8", "PI_LOW": LOW_FLAG}, start_new_session=True)
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", "PI_IMPACT": IMPACT_FLAG}, start_new_session=True)
         process.stdin.write(b"q\n")  # without --search it would wait for a question
         process.stdin.close()
         self.send_response(200)

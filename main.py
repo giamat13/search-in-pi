@@ -410,20 +410,24 @@ def init_worker(counter):
     DOWNLOADED = counter
 
 
-def low_impact() -> bool:
-    """Is the page's low impact switch on? web.py keeps a flag file while it is, so it can change mid-run."""
-    flag = os.environ.get("PI_LOW")
-    return bool(flag) and os.path.exists(flag)
+def impact() -> int:
+    """The page's slider, 1-100 %: how much of the PC this run may use. web.py keeps it in a file, so it can change mid-run."""
+    try:
+        with open(os.environ["PI_IMPACT"]) as f:
+            return int(f.read())
+    except (KeyError, OSError, ValueError):
+        return 100
 
 
-def follow_low_impact():
-    """Every second, give this process and its search and compute processes the priority the switch asks for."""
+def follow_impact():
+    """Every second, give this process and its search and compute processes the priority the slider asks for."""
     kernel = ctypes.windll.kernel32
     kernel.OpenProcess.restype = ctypes.c_void_p
     kernel.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     kernel.CloseHandle.argtypes = [ctypes.c_void_p]
     while True:
-        priority = 0x40 if low_impact() else 0x20  # idle, normal
+        share = impact()
+        priority = 0x40 if share <= 33 else 0x4000 if share < 100 else 0x20  # idle, below normal, normal
         for pid in [os.getpid(), *(child.pid for child in multiprocessing.active_children())]:
             if handle := kernel.OpenProcess(0x200, False, pid):  # 0x200: may set information
                 kernel.SetPriorityClass(handle, priority)
@@ -435,8 +439,8 @@ def in_order(pool, jobs, split: int = 0):
     """Like pool.map, but only a few jobs are queued at a time (map queues all of them first: 422,000 parts stall it).
     jobs[:split] are on disk, the rest are downloaded: both run at once, results still come in the order of jobs."""
     queued, nxt, disk, net = {}, 0, 0, split
-    def full_low():  # low impact: only a quarter of the cores get work
-        return low_impact() and sum(not f.done() for f in queued.values()) >= max((os.cpu_count() or 4) // 4, 1)
+    def full_low():  # the slider below 100%: only that share of the workers get jobs
+        return impact() < 100 and sum(not f.done() for f in queued.values()) >= max(round(SEARCHERS * impact() / 100), 1)
 
     while nxt < len(jobs):
         if nxt < split and disk == nxt:  # the next result in line is always on its way
@@ -938,8 +942,8 @@ def main():
     parser.add_argument("--keep-free", type=float, default=MIN_FREE / 1024**3, metavar="GB", help="stop downloading below this free space (default %(default)s)")
     parser.add_argument("--resume", metavar="DIGITS:COUNT:POSITIONS", help="go on after a stopped search of one query (the web page's continue button)")
     args = parser.parse_intermixed_args()
-    if os.name == "nt" and os.environ.get("PI_LOW"):  # shortcut: priority is changed on Windows only
-        threading.Thread(target=follow_low_impact, daemon=True).start()
+    if os.name == "nt" and os.environ.get("PI_IMPACT"):  # shortcut: priority is changed on Windows only
+        threading.Thread(target=follow_impact, daemon=True).start()
     if min(args.workers, args.downloads) < 1 or min(args.show, args.context, args.keep_free, args.budget or 0) < 0:
         parser.error("--workers and --downloads start at 1, the other numbers at 0")
     PARTS_DIR, SEARCHERS, DOWNLOADS = os.path.abspath(args.dir), args.workers, args.downloads

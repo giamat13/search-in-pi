@@ -14,10 +14,8 @@
   html, body { height:100%; margin:0; overflow:hidden; background:var(--wall); color:var(--text); font:15px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif }
 
   #lowbox { position:fixed; left:14px; top:12px; z-index:2; display:flex; align-items:center; gap:.5rem; color:var(--ink); background:rgba(10,13,26,.8); padding:.35rem .7rem; border-radius:6px; font-size:.82rem; cursor:pointer }
-  #low { appearance:none; width:34px; height:18px; min-height:0; margin:0; padding:0; border:0; border-radius:9px; background:#4a5275; position:relative; cursor:pointer; direction:ltr }
-  #low::after { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:#fff; transition:left .15s }
-  #low:checked { background:var(--cobalt) }
-  #low:checked::after { left:18px }
+  #impact { width:120px; accent-color:var(--cobalt); min-height:0 }
+  #impactVal { min-width:3em; direction:ltr; text-align:left; font-variant-numeric:tabular-nums }
   @media (max-width:700px) { #lowbox { top:auto; bottom:52px } }
   #wall { position:fixed; inset:0; width:100%; height:100%; display:block; cursor:grab; touch-action:none }
   #wall:active { cursor:grabbing }
@@ -92,7 +90,7 @@
     #chip { max-width:calc(100% - 16px); left:8px }
   }
 </style>
-<label id="lowbox" title="חל מיד, גם באמצע חיפוש"><input type="checkbox" id="low" role="switch">השפעה נמוכה על המחשב</label>
+<label id="lowbox" title="100% = רגיל. פחות = המחשב פנוי יותר והחיפוש איטי יותר. חל מיד, גם באמצע חיפוש"><span>השפעה על המחשב</span><input type="range" id="impact" min="1" max="100" step="1" value="100" aria-label="השפעה על המחשב, באחוזים"><output id="impactVal" for="impact">100%</output></label>
 <canvas id="wall" tabindex="0" aria-label="ספרות פאי על כל המסך. גרירה מזיזה, גלגלת משנה זום, חצים מזיזים"></canvas>
 <div id="chip" aria-live="polite"></div>
 
@@ -112,7 +110,6 @@
     </div>
 
     <div id="general" hidden style="display:grid;gap:.5rem;border:1px solid var(--line);border-radius:6px;padding:.6rem">
-      <label class="check"><input type="checkbox" name="save"><span><b>לשמור אחרי החיפוש</b>מה שהורד או חושב נשמר, ובחיפוש הבא נבדק קודם מה שכבר שמור. מורד כספרות רגילות (מהיר לחיפוש)</span></label>
       <label>כמה מקום לשמור<select id="spaceMode" name="space_mode">
         <option value="limit">עד כמות קבועה</option>
         <option value="fill">למלא את הדיסק</option></select></label>
@@ -632,7 +629,7 @@ $("resume").onclick = () => { resumeFrom = stopped; form.requestSubmit(); };
 form.onsubmit = async event => {
   event.preventDefault();
   const from = resumeFrom, raw = from?.raw ?? Object.fromEntries(new FormData(form)), settings = {...raw};
-  if ($("low").checked) settings.low = "on"; else delete settings.low;  // the switch as it is now, also on continue
+  settings.impact = $("impact").value;  // the slider as it is now, also on continue
   resumeFrom = null; point = from?.point ?? ""; $("resume").hidden = true;
   if (point && !/\s/.test(settings.search.trim())) settings.resume = point;  // several queries start over
   if (!settings.real && !limits.some(box => box.value)) {  // one of digits, seconds, matches is a must
@@ -701,8 +698,12 @@ form.onsubmit = async event => {
   const first = results.querySelector(".hit"); if (first) first.click();  // show the first hit on the wall
 };
 
-$("low").checked = localStorage.getItem("low") === "1";
-$("low").onchange = () => { localStorage.setItem("low", $("low").checked ? "1" : "0"); post("/low", {on: $("low").checked}); };
+const impactSlider = $("impact"), impactOut = $("impactVal");
+const showImpact = () => { impactOut.textContent = impactSlider.value + "%"; };
+impactSlider.value = localStorage.getItem("impact") ?? 100;
+impactSlider.oninput = showImpact;
+impactSlider.onchange = () => { localStorage.setItem("impact", impactSlider.value); post("/impact", {impact: +impactSlider.value}); };
+showImpact();
 localStorage.removeItem("history");
 showSources(); showDisk(); load();
 </script>
