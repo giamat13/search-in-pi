@@ -13,6 +13,12 @@
   [hidden] { display:none !important }
   html, body { height:100%; margin:0; overflow:hidden; background:var(--wall); color:var(--text); font:15px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif }
 
+  #lowbox { position:fixed; left:14px; top:12px; z-index:2; display:flex; align-items:center; gap:.5rem; color:var(--ink); background:rgba(10,13,26,.8); padding:.35rem .7rem; border-radius:6px; font-size:.82rem; cursor:pointer }
+  #low { appearance:none; width:34px; height:18px; min-height:0; margin:0; padding:0; border:0; border-radius:9px; background:#4a5275; position:relative; cursor:pointer; direction:ltr }
+  #low::after { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:#fff; transition:left .15s }
+  #low:checked { background:var(--cobalt) }
+  #low:checked::after { left:18px }
+  @media (max-width:700px) { #lowbox { top:auto; bottom:52px } }
   #wall { position:fixed; inset:0; width:100%; height:100%; display:block; cursor:grab; touch-action:none }
   #wall:active { cursor:grabbing }
   #wall:focus-visible { outline:3px solid var(--marker); outline-offset:-3px }
@@ -86,7 +92,8 @@
     #chip { max-width:calc(100% - 16px); left:8px }
   }
 </style>
-<canvas id="wall" tabindex="0" aria-label="ספרות פאי על כל המסך. גרירה מזיזה, גלגלת משנה זום, חצים מזיזים"></canvas>
+<label id="lowbox" title="חל מיד, גם באמצע חיפוש"><input type="checkbox" id="low" role="switch">השפעה נמוכה על המחשב</label>
+ tabindex="0" aria-label="ספרות פאי על כל המסך. גרירה מזיזה, גלגלת משנה זום, חצים מזיזים"></canvas>
 <div id="chip" aria-live="polite"></div>
 
 <aside id="side">
@@ -625,6 +632,7 @@ $("resume").onclick = () => { resumeFrom = stopped; form.requestSubmit(); };
 form.onsubmit = async event => {
   event.preventDefault();
   const from = resumeFrom, raw = from?.raw ?? Object.fromEntries(new FormData(form)), settings = {...raw};
+  if ($("low").checked) settings.low = "on"; else delete settings.low;  // the switch as it is now, also on continue
   resumeFrom = null; point = from?.point ?? ""; $("resume").hidden = true;
   if (point && !/\s/.test(settings.search.trim())) settings.resume = point;  // several queries start over
   if (!settings.real && !limits.some(box => box.value)) {  // one of digits, seconds, matches is a must
@@ -693,6 +701,8 @@ form.onsubmit = async event => {
   const first = results.querySelector(".hit"); if (first) first.click();  // show the first hit on the wall
 };
 
+$("low").checked = localStorage.getItem("low") === "1";
+$("low").onchange = () => { localStorage.setItem("low", $("low").checked ? "1" : "0"); post("/low", {on: $("low").checked}); };
 localStorage.removeItem("history");
 showSources(); showDisk(); load();
 </script>

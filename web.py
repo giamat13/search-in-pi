@@ -17,6 +17,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 busy = threading.Lock()  # one job at a time: two would write the same parts
 process = None
+LOW_FLAG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "low.flag")  # exists while low impact is on
+
+
+def set_low(on: bool):
+    if on:
+        open(LOW_FLAG, "w").close()
+    elif os.path.exists(LOW_FLAG):
+        os.remove(LOW_FLAG)
 
 
 
@@ -134,10 +142,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/stop":
             kill()
             return self.reply(200, "Stopped")
+        if self.path == "/low":
+            set_low(self.rfile.read(int(self.headers["Content-Length"])) == b'{"on":true}')
+            return self.reply(200, "OK")
         if self.path != "/run":
             return self.reply(404, "Not found")
         try:
-            args = build_args(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            settings = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            args = build_args(settings)
         except (ValueError, TypeError, AttributeError) as e:
             return self.reply(400, f"❌ {e}")
         if not busy.acquire(blocking=False):  # an old run (a closed tab, a reload): the newest request replaces it
@@ -145,6 +157,7 @@ class Handler(BaseHTTPRequestHandler):
             if not busy.acquire(timeout=10):
                 return self.reply(409, "❌ A job is already running")
         try:
+            set_low(bool(settings.get("low")))
             self.run_job(args)
         finally:
             kill()  # also when the browser tab was closed
@@ -155,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
         process = subprocess.Popen(
             [sys.executable, "-u", os.path.join(HERE, "main.py"), *args],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"}, start_new_session=True)
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", "PI_LOW": LOW_FLAG}, start_new_session=True)
         process.stdin.write(b"q\n")  # without --search it would wait for a question
         process.stdin.close()
         self.send_response(200)
