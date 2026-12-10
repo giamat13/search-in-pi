@@ -155,8 +155,8 @@ def fetch_words(i: int, skip: int = 0, count: int = None) -> bytes:
                     with DOWNLOADED.get_lock():
                         DOWNLOADED[0] += len(chunk)
             content = b"".join(chunks)
-            if r.status_code != 206 or len(content) != count * 8:
-                raise requests.ConnectionError("Bad or truncated response")
+            if r.status_code != 206 or len(content) != count * 8 or np.any(np.frombuffer(content, dtype="<u8") >= 10**19):
+                raise requests.ConnectionError("Bad, truncated or corrupt response")  # a damaged copy is downloaded again, not decoded
             return content
         except requests.RequestException as e:
             if attempt == MAX_RETRIES:

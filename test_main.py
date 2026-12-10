@@ -5,6 +5,7 @@ import tempfile
 import time
 
 import numpy as np
+import requests
 
 import main
 import web
@@ -36,6 +37,37 @@ def test_impact_file():
         open(os.environ["PI_IMPACT"], "w").write("40")
         assert main.impact() == 40  # the slider's value, read again on every call
     del os.environ["PI_IMPACT"]
+
+
+def test_fetch_retries_damaged_download():
+    class Resp:  # status 206 with this body
+        status_code = 206
+
+        def __init__(self, body):
+            self.body = body
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, size):
+            yield self.body
+
+    good, bad = np.array([123], dtype="<u8").tobytes(), np.array([10**19], dtype="<u8").tobytes()  # 10**19: not a 19-digit word
+    real = main.requests.get, main.time.sleep, main.MAX_RETRIES
+    try:
+        main.time.sleep = lambda s: None
+        answers = iter([Resp(bad), Resp(good)])
+        main.requests.get = lambda *a, **k: next(answers)
+        assert main.fetch_words(0, 0, 1) == good  # the damaged copy is downloaded again
+        main.MAX_RETRIES, main.requests.get = 2, lambda *a, **k: Resp(bad)
+        try:
+            main.fetch_words(0, 0, 1)
+        except requests.ConnectionError:
+            pass
+        else:
+            raise AssertionError("a damaged copy every time must not pass")
+    finally:
+        main.requests.get, main.time.sleep, main.MAX_RETRIES = real
 
 
 if __name__ == "__main__":
@@ -117,4 +149,5 @@ if __name__ == "__main__":
             pass
     test_in_order_mixes_disk_and_net()
     test_impact_file()
+    test_fetch_retries_damaged_download()
     print("OK")
