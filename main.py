@@ -439,6 +439,7 @@ def in_order(pool, jobs, split: int = 0):
     """Like pool.map, but only a few jobs are queued at a time (map queues all of them first: 422,000 parts stall it).
     jobs[:split] are on disk, the rest are downloaded: both run at once, results still come in the order of jobs."""
     queued, nxt, disk, net = {}, 0, 0, split
+    retries = 0
     def full_low():  # the slider below 100%: only that share of the workers get jobs
         return impact() < 100 and sum(not f.done() for f in queued.values()) >= max(round(SEARCHERS * impact() / 100), 1)
 
@@ -466,8 +467,15 @@ def in_order(pool, jobs, split: int = 0):
             if not queued[nxt].done():
                 yield None  # still waiting for the next part: the caller shows that it is alive
                 continue
+        if isinstance(queued[nxt].exception(), MemoryError) and retries < 3:
+            retries += 1
+            print(f"⚠️  Out of memory, searching that part again on its own ({retries}). Fewer --workers use less.", flush=True)
+            wait(queued.values())  # the others end and free their memory
+            queued[nxt] = pool.submit(scan_part, jobs[nxt])
+            wait([queued[nxt]])
+            continue
         yield queued.pop(nxt).result()
-        nxt += 1
+        nxt, retries = nxt + 1, 0
 
 
 def search(query, limit: int = 1):

@@ -29,6 +29,23 @@ def test_in_order_mixes_disk_and_net():
         main.scan_part, main.SEARCHERS = real, workers
 
 
+def test_in_order_retries_out_of_memory():
+    from concurrent.futures import ThreadPoolExecutor
+    real, tried = main.scan_part, []
+    def flaky(job):
+        tried.append(job)
+        if job == 3 and tried.count(3) == 1:
+            raise MemoryError
+        return job
+    main.scan_part = flaky
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            assert [r for r in main.in_order(pool, list(range(8))) if r is not None] == list(range(8))
+        assert tried.count(3) == 2
+    finally:
+        main.scan_part = real
+
+
 def test_impact_file():
     import tempfile
     with tempfile.TemporaryDirectory() as d:
@@ -148,6 +165,7 @@ if __name__ == "__main__":
         except ValueError:
             pass
     test_in_order_mixes_disk_and_net()
+    test_in_order_retries_out_of_memory()
     test_impact_file()
     test_fetch_retries_damaged_download()
     print("OK")
