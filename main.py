@@ -204,17 +204,21 @@ def compress_part(i: int, folder: str):
 def rebalance(folder: str, budget: float):
     """Bring the saved parts under `budget` bytes: compress the most advanced plain parts first (the early ones stay
     plain unless there is no other way), and when all are compressed, drop the most advanced ones."""
+    busy = set()  # parts another process holds open (Windows: PermissionError); retried on the next call
     while True:
         files = [(e.name, e.stat().st_size) for e in os.scandir(folder) if e.name.startswith("part_") and not e.name.endswith(".tmp")]
         if sum(size for _, size in files) <= budget:
             return
-        plain = [name for name, _ in files if name.endswith(".txt")]
-        if plain:
-            compress_part(int(max(plain)[5:11]), folder)
-        elif files:
-            os.remove(os.path.join(folder, max(files)[0]))
-        else:
-            return
+        plain = [name for name, _ in files if name.endswith(".txt") and name not in busy]
+        try:
+            if plain:
+                compress_part(int(max(plain)[5:11]), folder)
+            elif files and not busy:
+                os.remove(os.path.join(folder, max(files)[0]))
+            else:
+                return
+        except PermissionError:
+            busy.add(max(plain) if plain else max(files)[0])
 
 
 def parts_total() -> int:
